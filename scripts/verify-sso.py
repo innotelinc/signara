@@ -110,7 +110,7 @@ class Config:
         parsed = urllib.parse.urlparse(self.issuer)
         self.idp = (f"{parsed.scheme}://{parsed.netloc}"
                     if parsed.scheme and parsed.netloc
-                    else "https://auth.cerulean.innotel.us").rstrip("/")
+                    else "https://auth.innotel.us").rstrip("/")
         self.api = pick("AUTHENTIK_API_URL", default=self.idp).rstrip("/") + "/api/v3"
         # Signara needs no Authentik API token to run (it is an OIDC client), but
         # this test needs one to mint a throwaway identity. Cerulean owns trust,
