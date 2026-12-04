@@ -76,13 +76,15 @@ describe("the US English guard", () => {
     }
   });
 
-  it("skips lockfiles, non-English catalogs and the guard itself", () => {
+  it("skips lockfiles, non-English catalogs, baseline records and the guard itself", () => {
     for (const file of [
       "package-lock.json",
       "mobile/package-lock.json",
       "pnpm-lock.yaml",
       "Cargo.lock",
       "Gemfile.lock",
+      "scripts/us-english-baseline.json",
+      "frontend/scripts/us-english-baseline.json",
       "scripts/check-us-english.mjs",
       "scripts/check-us-english.test.mjs",
     ]) {

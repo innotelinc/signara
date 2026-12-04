@@ -16,8 +16,9 @@
  *
  * A baseline records today's findings so a fork with pre-existing debt can adopt
  * the guard: an occurrence beyond the recorded count still fails. Generated
- * lockfiles and non-English translation catalogs are not this project's prose
- * and are skipped.
+ * lockfiles, non-English translation catalogs and the baseline record itself are
+ * not this project's prose and are skipped — the baseline quotes every British
+ * form it counts, and it did not exist when it was written.
  *
  * Exit status: 0 clean, 1 findings, 2 no Git checkout or unreadable baseline.
  *
@@ -139,6 +140,9 @@ const RULES = [
 /** Files that have to spell the British forms in order to check for them. */
 const ALLOWED_FILES = new Set(["scripts/check-us-english.mjs", "scripts/check-us-english.test.mjs"]);
 
+/** The recorded findings themselves: each entry quotes the form it counts. */
+const BASELINE_FILE = /(^|\/)us-english-baseline\.json$/;
+
 /** A line carrying this marker is a quotation, not this repository's spelling. */
 const IGNORE_MARKER = "us-english-ignore";
 
@@ -152,6 +156,7 @@ const TRANSLATION_CATALOG = /(^|\/)(locales?)\/([^/]+)\//;
 export function isSkipped(file) {
   if (ALLOWED_FILES.has(file)) return true;
   if (LOCKFILE.test(file)) return true;
+  if (BASELINE_FILE.test(file)) return true;
   const catalog = TRANSLATION_CATALOG.exec(file);
   return Boolean(catalog && !/^en(?:[-_]|$)/i.test(catalog[3]));
 }
