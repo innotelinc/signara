@@ -54,7 +54,7 @@ Authentik-native identity is in place; what is missing is the estate-level
 proof and the tenant model's edges.
 
 - [x] `scripts/verify-sso.py` in the signara repo (**done 2026-09-15**),
-      modelled on the three zone tests committed the same day (cerulean / capstone /
+      modeled on the three zone tests committed the same day (cerulean / capstone /
       monarch). It drives the API's real flow — `GET /api/v1/auth/login` → Authentik
       → `GET /api/v1/auth/callback` → refresh cookie → bearer → `/api/v1/auth/me` —
       asserts the callback bound the flow with `signara_oidc_state` and issued both
@@ -104,7 +104,7 @@ one.
 
 The reference the rows are measured against is [`docs/OpenSignParity.md`](OpenSignParity.md),
 harvested from the fork on 2026-09-20 before it was frozen: the field vocabulary
-#81 has to cover (and the behaviours its strings imply), the request and
+#81 has to cover (and the behaviors its strings imply), the request and
 completion mail subjects and bodies #83 has to keep, and the certificate layout
 #84 has to match. Nothing in it is a code port — only what a user saw.
 
@@ -225,7 +225,7 @@ link, and `POST /signatures/self-sign` now takes an optional `templateId`.
 `placementsForRequest` path #81 built, so the placements are copied onto the
 request and bound to the caller's own signer row — the room shows them, the values
 land in the evidence, and the document is relinked to that template so a later
-send from it collects the same fields. Two behaviours fall out of reusing that
+send from it collects the same fields. Two behaviors fall out of reusing that
 path, both deliberate: a template is checked against the caller's tenant before
 anything is created (a foreign id is a 404, not a silent no-fields request), and
 a placement assigned to a second signer **refuses the self-sign** rather than
@@ -290,14 +290,14 @@ read a bucket's top level and skipped directories, so every key containing `/` w
 invisible — and every key Signara writes is `<org>/documents/<uuid>.pdf`. The
 running store listed **1** object while holding **16**. Anything built on a
 listing — a backup, an inventory, an age-out sweep — would have omitted every
-document _without an error_. The listing is now recursive and honours
+document _without an error_. The listing is now recursive and honors
 `prefix`/`delimiter`, with `http_list_test.go` pinning it and the REST smoke test
 covering it end to end.
 
-Two stale artefacts were corrected in the same pass: `onyx-objectstore-smoke.sh`
+Two stale artifacts were corrected in the same pass: `onyx-objectstore-smoke.sh`
 claimed SDKs could not talk to the store, and its own object calls omitted the
 bucket from the URL, so it could never have passed; and `onyx-s3-test.mjs` was
-still labelled a probe that was expected to fail.
+still labeled a probe that was expected to fail.
 
 **A fourth gap, found a week later by the backup mirror.** The store answered
 `200` to a `HEAD` for a key that names a prefix — a prefix is a directory on
@@ -341,7 +341,7 @@ what is owed to users in place of the history.
       **The dangerous finding was not the name set but the provisioning input.**
       `infra/cerulean/hosts.conf` had drifted from the deployment, so
       `make cerulean-provision` — and `CERULEAN_AUTO_PROVISION=true`, which the
-      live `.env` sets and `setup.sh` honours — would have rewritten the edge to
+      live `.env` sets and `setup.sh` honors — would have rewritten the edge to
       `api :8000` (the voice plane, `dograh-api`), `auth :9100` (nothing
       listening), `storage :9002` (the retired MinIO) and `admin :81` (**the raw
       NPM admin UI, with the gate removed**). A config typo that takes the edge
@@ -505,7 +505,7 @@ losing this host; it is still an estimate for anything that takes the whole LAN.
 ## 5. Next actions (ordered)
 
 1. ~~Timebox the legacy-data recovery (§6)~~ — **done 2026-09-15: written off.**
-   The sources checked and their results are in §6; P3's ETL is cancelled rather
+   The sources checked and their results are in §6; P3's ETL is canceled rather
    than pending.
 2. ~~Write `signara/scripts/verify-sso.py`~~ — **done 2026-09-15**; it passes
    against the live deployment, which closes the last untested zone.
@@ -541,7 +541,7 @@ What is known:
 - `192.168.1.11` answers nothing on ICMP, `:3000`, `:8080` or `:27017`.
 - No `sign-platform*` container or volume exists on this host, and nothing named
   `sign-platform` is on this filesystem.
-- `/var/backups` here holds only OS-level artefacts (alternatives, apt state).
+- `/var/backups` here holds only OS-level artifacts (alternatives, apt state).
 - The nightly backup script was `/usr/local/bin/sign-platform-backup.sh` **on
   `.11`** and was never committed, so its destination is unrecorded — and if it
   wrote to `.11`'s own disk, the archives died with the box.

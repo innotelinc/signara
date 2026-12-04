@@ -104,7 +104,7 @@ jobs:
           # ── Fallback range ────────────────────────────────────────────
           # A repository that imported history (a fork, a vendored tree) names
           # the commit before which the policy did not exist. Every path that
-          # falls back to "everything" must honour that the way the full-history
+          # falls back to "everything" must honor that the way the full-history
           # step does: a scheduled run has no before/after SHAs, and scanning
           # `git log` bare would re-read inherited commits this repository does
           # not own and fail on them.

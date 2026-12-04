@@ -154,7 +154,7 @@ describe('EmailService', () => {
     const createTransport = nodemailer.createTransport as unknown as jest.Mock;
     const message = { to: 'signer@signara.local', subject: 'Hi', html: '<p>hi</p>' };
 
-    // The preferred answer to "dialled by IP, certificate names a host": offer
+    // The preferred answer to "dialed by IP, certificate names a host": offer
     // the certificate's name and verify it. Skipping verification must not come
     // along for the ride.
     createTransport.mockClear();
@@ -165,7 +165,7 @@ describe('EmailService', () => {
       expect.objectContaining({ tls: { servername: 'innotel.us' } }),
     );
 
-    // Both switches together stay explicit: insecure is still honoured when the
+    // Both switches together stay explicit: insecure is still honored when the
     // deployment asks for it, and never added when it does not.
     createTransport.mockClear();
     await (
@@ -208,7 +208,7 @@ describe('EmailService', () => {
       }),
     );
 
-    // With no envelope configured, nodemailer's own behaviour applies (it uses
+    // With no envelope configured, nodemailer's own behavior applies (it uses
     // the From address) — the option must not be sent as an empty envelope.
     sendMail.mockClear();
     await (await build({ 'smtp.host': '192.168.1.15' }))

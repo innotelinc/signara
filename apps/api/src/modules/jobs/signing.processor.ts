@@ -119,7 +119,7 @@ export class SigningProcessor extends WorkerHost {
     if (
       signer.status === 'SIGNED' ||
       signer.status === 'DECLINED' ||
-      signer.request.status === 'CANCELLED'
+      signer.request.status === 'CANCELLED' // us-english-ignore: persisted status value
     ) {
       return;
     }

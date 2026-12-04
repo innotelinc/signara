@@ -107,7 +107,7 @@ createRequest(documentId, signers[], mode)
   │  → SignatureEvent(CREATED, INVITED)
   │  → enqueue 'signing' jobs (invite emails)
 signer opens /sign/{token}
-  → publicSession(token)   [token = credential, 404 when void/cancelled/expired]
+  → publicSession(token)   [token = credential, 404 when void/canceled/expired]
   → records VIEWED event (IP, UA)
 sign(token, {...})          [role != CC, sequential turn respected]
   → SHA-256 over document bytes||signer||request (content binding)

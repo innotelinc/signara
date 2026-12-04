@@ -34,7 +34,7 @@ const STATUS_TONE: Record<string, 'gray' | 'green' | 'blue' | 'amber' | 'red'> =
   IN_PROGRESS: 'amber',
   COMPLETED: 'green',
   VOIDED: 'red',
-  CANCELLED: 'red',
+  CANCELLED: 'red', // us-english-ignore: wire status value
   EXPIRED: 'red',
 };
 
@@ -109,11 +109,11 @@ export function Dashboard() {
   const [recent, setRecent] = useState<RecentDocument[]>([]);
 
   useEffect(() => {
-    let cancelled = false;
+    let canceled = false;
     (async () => {
       try {
         const user = await api.get<Me>('/api/v1/auth/me');
-        if (cancelled) return;
+        if (canceled) return;
         setMe(user);
         document.title = `${user.displayName ?? user.email} · Signara`;
         // Without a tenant the tenant-scoped document call would only 403.
@@ -121,7 +121,7 @@ export function Dashboard() {
           const documents = await api.get<{ total: number; items: RecentDocument[] }>(
             '/api/v1/documents?limit=8',
           );
-          if (cancelled) return;
+          if (canceled) return;
           setStats({
             total: documents.total,
             awaiting: documents.items.filter((d) => d.status === 'AWAITING_SIGNATURE' || d.status === 'IN_PROGRESS').length,
@@ -130,15 +130,15 @@ export function Dashboard() {
           setRecent(documents.items);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!canceled) {
           setError(err instanceof ApiError ? err.message : 'Failed to load dashboard');
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!canceled) setLoading(false);
       }
     })();
     return () => {
-      cancelled = true;
+      canceled = true;
     };
   }, []);
 

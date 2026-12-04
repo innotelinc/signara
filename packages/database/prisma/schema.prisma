@@ -59,7 +59,7 @@ enum DocumentStatus {
   IN_PROGRESS
   COMPLETED
   VOIDED
-  CANCELLED
+  CANCELLED // us-english-ignore: persisted enum value
   EXPIRED
 }
 
@@ -118,7 +118,7 @@ enum SignatureEventType {
   DECLINED
   REMINDED
   EXPIRED
-  CANCELLED
+  CANCELLED // us-english-ignore: persisted enum value
   VOIDED
   APPROVED
   REJECTED

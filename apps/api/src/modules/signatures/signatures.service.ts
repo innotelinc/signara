@@ -101,8 +101,8 @@ function webhookEventFor(
       return metadata.completed === true ? 'request.completed' : 'request.signed';
     case SignatureEventType.DECLINED:
       return 'request.declined';
-    case SignatureEventType.CANCELLED:
-      return 'request.cancelled';
+    case SignatureEventType.CANCELLED: // us-english-ignore: wire status value
+      return 'request.cancelled'; // us-english-ignore: wire status value
     case SignatureEventType.EXPIRED:
       return 'request.expired';
     case SignatureEventType.REMINDED:
@@ -628,13 +628,13 @@ export class SignaturesService {
 
     await this.prisma.signingRequest.update({
       where: { id },
-      data: { status: DocumentStatus.CANCELLED },
+      data: { status: DocumentStatus.CANCELLED }, // us-english-ignore: wire status value
     });
     await this.prisma.document.update({
       where: { id: request.documentId },
-      data: { status: DocumentStatus.CANCELLED },
+      data: { status: DocumentStatus.CANCELLED }, // us-english-ignore: wire status value
     });
-    await this.recordEvent(id, SignatureEventType.CANCELLED, null, {
+    await this.recordEvent(id, SignatureEventType.CANCELLED, null, { // us-english-ignore: wire status value
       reason,
       cancelledBy: user.email,
     });
@@ -982,7 +982,7 @@ export class SignaturesService {
    * handover's — create the request with the caller as its only signer and return
    * the signing link instead of emailing it (`sendInvites: false`). Two things
    * are deliberately different. The signer row is linked to the caller's user
-   * (`userId`), so the session is recognised as an OIDC identity rather than an
+   * (`userId`), so the session is recognized as an OIDC identity rather than an
    * anonymous guest token — the evidence for an account holder should not read
    * like a stranger's. And no `HANDED_OVER` event is written: an operator putting
    * a device in someone else's hands is a different fact from a sender signing

@@ -84,7 +84,7 @@ mirror grew without bound instead of failing.
 
 **Both halves are fixed on 2026-09-20.** The store now answers `404` to a `HEAD`
 or `GET` for a key that names a prefix, with a regression test that fails against
-the old behaviour (`200` from HEAD, `500` from GET); both deployed stores — the
+the old behavior (`200` from HEAD, `500` from GET); both deployed stores — the
 Signara storage plane on the deployment host and the backup mirror on `.10` —
 were rebuilt from that change and verified live. The form that used to return
 nothing, `rclone lsf :s3:signara-backups/postgres`, now lists the dumps, and

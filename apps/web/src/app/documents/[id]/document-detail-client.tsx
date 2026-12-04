@@ -36,7 +36,7 @@ const STATUS_TONE: Record<string, 'gray' | 'green' | 'blue' | 'amber' | 'red'> =
   IN_PROGRESS: 'amber',
   COMPLETED: 'green',
   VOIDED: 'red',
-  CANCELLED: 'red',
+  CANCELLED: 'red', // us-english-ignore: wire status value
   EXPIRED: 'red',
 };
 

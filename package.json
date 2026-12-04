@@ -24,7 +24,8 @@
     "db:seed": "npm run db:seed -w @signara/database",
     "db:seed:rbac": "npm run db:seed:rbac -w @signara/database",
     "db:studio": "npm run db:studio -w @signara/database",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "check:us-english": "node scripts/check-us-english.mjs"
   },
   "devDependencies": {
     "prettier": "^3.3.3",

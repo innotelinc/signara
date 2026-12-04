@@ -20,7 +20,7 @@ export interface Branding {
   tagline: string;
   /** Absolute http(s) logo URL, or null for none. */
   logoUrl: string | null;
-  /** Header/button colour; a hex value, never free text into a style block. */
+  /** Header/button color; a hex value, never free text into a style block. */
   primaryColor: string;
   /** The footer sentence at the bottom of every mail. */
   footerNote: string;

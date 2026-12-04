@@ -27,14 +27,14 @@ const REAL = {
 } as NodeJS.ProcessEnv;
 
 describe('isPlaceholder', () => {
-  it('recognises the shapes .env.example ships', () => {
+  it('recognizes the shapes .env.example ships', () => {
     expect(isPlaceholder('change-me-postgres')).toBe(true);
     expect(isPlaceholder('change-me')).toBe(true);
     expect(isPlaceholder('changeme')).toBe(true);
     expect(isPlaceholder('change_me-32-byte-master-key-0000000000')).toBe(true);
   });
 
-  it('recognises one carried mid-string, inside a URL', () => {
+  it('recognizes one carried mid-string, inside a URL', () => {
     expect(isPlaceholder('postgresql://signara:change-me-postgres@postgres:5432/signara')).toBe(true);
     expect(isPlaceholder('redis://:change-me-redis@redis:6379')).toBe(true);
   });

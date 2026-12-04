@@ -7,7 +7,7 @@ import { DemoRoom } from './demo-room';
  * `./demo-room.tsx`.
  *
  * The route only mounts the room, because a Next page module may export nothing
- * but the fields Next recognises: exporting the route transition or the document
+ * but the fields Next recognizes: exporting the route transition or the document
  * page beside the page fails the production build with "is not a valid Page
  * export field", even though `tsc` is happy with it.
  */

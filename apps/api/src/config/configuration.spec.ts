@@ -32,7 +32,7 @@ function origins(): string[] {
 }
 
 describe('SMTP transport options', () => {
-  it('honours SMTP_TLS_INSECURE and stays off by default', () => {
+  it('honors SMTP_TLS_INSECURE and stays off by default', () => {
     const saved = process.env.SMTP_TLS_INSECURE;
     try {
       delete process.env.SMTP_TLS_INSECURE;
@@ -51,7 +51,7 @@ describe('SMTP transport options', () => {
 
   /**
    * SMTP_FROM is Alertmanager's sender, and product mail arriving from the
-   * alerts mailbox is the wrong artefact under the right transport, so the
+   * alerts mailbox is the wrong artifact under the right transport, so the
    * product identity has its own key. The envelope is separate again: a relay
    * that authenticates a mailbox refuses an envelope it did not authenticate.
    */

@@ -679,7 +679,7 @@ paths:
                 reason: { type: string }
       responses:
         '200':
-          description: Request cancelled
+          description: Request canceled
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Success' }
@@ -1668,7 +1668,7 @@ components:
     # ------------------------------------------------------------ documents -
     DocumentStatus:
       type: string
-      enum: [DRAFT, AWAITING_SIGNATURE, IN_PROGRESS, COMPLETED, VOIDED, CANCELLED, EXPIRED]
+      enum: [DRAFT, AWAITING_SIGNATURE, IN_PROGRESS, COMPLETED, VOIDED, CANCELLED, EXPIRED]  # us-english-ignore: wire value
     Document:
       type: object
       properties:
@@ -1838,7 +1838,7 @@ components:
           DECLINED,
           REMINDED,
           EXPIRED,
-          CANCELLED,
+          CANCELLED,  # us-english-ignore: wire value
           VOIDED,
           APPROVED,
           REJECTED,

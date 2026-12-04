@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn';
 import { useTranslation } from './locale-provider';
 
 /**
- * Language picker. Each locale is labelled in its own language, so a reader who
+ * Language picker. Each locale is labeled in its own language, so a reader who
  * cannot read the current UI language can still find theirs.
  */
 export function LocaleSwitcher({ className }: { className?: string }) {

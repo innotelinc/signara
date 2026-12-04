@@ -96,7 +96,7 @@ receivers:
       - to: '${ALERT_EMAIL_TO}'
         hello: '${SMTP_HELLO}'
         # Alertmanager verifies the relay's certificate against the address it
-        # dialled — so a relay reached by its LAN address whose certificate
+        # dialed — so a relay reached by its LAN address whose certificate
         # names a host (`192.168.1.15` vs. `*.innotel.us`) fails verification,
         # with the certificate itself perfectly valid. `server_name` is the fix
         # that keeps verification ON: it is what the certificate is checked

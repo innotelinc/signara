@@ -51,7 +51,7 @@ Supported actions per document (depends on your role):
 anyone: open the document and press **Sign yourself**. Signara creates the request
 with you as its only signer and opens your signing link straight away — no
 invitation email, nothing to wait for. It is an ordinary request afterwards, so
-it appears in your list and can be cancelled or exported like any other.
+it appears in your list and can be canceled or exported like any other.
 
 **Sign yourself** first asks which template's fields the session collects — that
 is where the **fields** you will fill on the page come from, and where what you

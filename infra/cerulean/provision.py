@@ -345,7 +345,7 @@ class CeruleanClient:
             # surfacing as a 403 three steps into a provisioning run.
             identity = self.request("GET", "/api/service/whoami")
             if not isinstance(identity, dict) or not identity.get("prefix"):
-                raise CeruleanError("Cerulean did not recognise CERULEAN_SERVICE_KEY")
+                raise CeruleanError("Cerulean did not recognize CERULEAN_SERVICE_KEY")
             self.scopes = {str(scope) for scope in identity.get("scopes") or []}
             print(
                 f"Cerulean service key: {identity.get('name', 'unnamed')} "

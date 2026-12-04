@@ -206,7 +206,7 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/js
 Where it shows up:
 
 - **Email** — invitation, reminder and completion mail render the header, button
-  colour and footer from the tenant's branding (`BrandingService.forOrganization`
+  color and footer from the tenant's branding (`BrandingService.forOrganization`
   resolved in `EmailService`). The **`From` address never changes per tenant**:
   it stays the deployment's product identity (`SMTP_PRODUCT_FROM`, falling back
   to `SMTP_FROM`) so SPF/DKIM/DMARC keep aligning — and it is not the alerts

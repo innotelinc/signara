@@ -209,7 +209,7 @@ single-label name (`Stalwart` answers `550 5.5.0 Invalid EHLO domain`). Set
 fails after a connection that otherwise looks healthy.
 
 If the relay offers `STARTTLS` with a certificate that does not name the address
-dialled — an internal relay reached by IP, typically — the client refuses it
+dialed — an internal relay reached by IP, typically — the client refuses it
 (`x509: cannot validate certificate for <ip>`, or nodemailer's "Hostname/IP does
 not match certificate's altnames"). There are two answers and they are not
 equivalent:
@@ -227,7 +227,7 @@ equivalent:
 Both are read by the API *and* by Alertmanager, but they are configured per
 service on purpose: the API deciding to skip verification for product mail says
 nothing about the alert path, and vice versa. `SMTP_TLS_INSECURE=false` with an
-empty `SMTP_TLS_SERVERNAME` and a relay dialled by IP is a config that will
+empty `SMTP_TLS_SERVERNAME` and a relay dialed by IP is a config that will
 refuse to send — the Alertmanager entrypoint warns about exactly that at start.
 
 Note which relay you can actually use: hosts that block outbound port 25 cannot
@@ -443,7 +443,7 @@ being retired deliberately.
 `unchanged` for every host. If it prints `update` or `create`, the map disagrees
 with the live edge — fix the map, not the reflex to re-run it. `make
 cerulean-provision` and `CERULEAN_AUTO_PROVISION=true` (which `setup.sh`
-honours) both apply it for real.
+honors) both apply it for real.
 
 ### When a Signara hostname stops resolving
 
@@ -596,7 +596,7 @@ SMTP configuration is optional in local development. Set `SMTP_HOST`,
 invitation, reminder, and notification delivery. `SMTP_PRODUCT_FROM` (default:
 `Signara <no-reply@signara.innotel.us>`) is the address signers see, and
 `SMTP_ENVELOPE_FROM` (default: `SMTP_USER`) is the envelope the relay authorises;
-`SMTP_TLS_SERVERNAME` names the relay's certificate when it is dialled by an
+`SMTP_TLS_SERVERNAME` names the relay's certificate when it is dialed by an
 address the certificate does not carry.
 
 ## 6. Upgrading an existing deployment

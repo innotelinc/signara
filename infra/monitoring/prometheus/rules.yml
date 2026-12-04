@@ -221,7 +221,7 @@ groups:
       # scrape, so a record that disappears surfaces here within a scrape interval
       # instead of in a support ticket.
       #
-      # The host-labelled side is the *left* operand, deliberately: Prometheus takes
+      # The host-labeled side is the *left* operand, deliberately: Prometheus takes
       # an alert's `$value` and `$labels` from the left operand, and the annotation
       # below renders `{{ $labels.host }}`. With the configured-flag first there
       # would be no host to name and this alert would read as a vague site-wide

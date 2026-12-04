@@ -28,8 +28,8 @@ warn() { echo "alertmanager-entrypoint: $*" >&2; }
 # leaving Go's `localhost` in place.
 : "${SMTP_HELLO:=signara.innotel.us}"
 # The name the relay's certificate is verified against, and the SNI offered.
-# Required when the relay is dialled by its address and its certificate names a
-# host: with it unset and verification on, the dialled address is what gets
+# Required when the relay is dialed by its address and its certificate names a
+# host: with it unset and verification on, the dialed address is what gets
 # checked and the handshake fails.
 : "${SMTP_TLS_SERVERNAME:=}"
 # Whether to skip verifying the relay's TLS certificate. Only ever `true` or

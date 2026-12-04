@@ -59,7 +59,7 @@ export function LocaleProvider({
       return;
     }
 
-    let cancelled = false;
+    let canceled = false;
     fetch(`/locales/${locale}/translation.json`)
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -67,16 +67,16 @@ export function LocaleProvider({
       })
       .then((catalog) => {
         catalogCache.set(locale, catalog);
-        if (!cancelled) setMessages(catalog);
+        if (!canceled) setMessages(catalog);
       })
       .catch(() => {
         // A locale that cannot be fetched degrades to the English defaults the
         // call sites already pass, rather than breaking the page.
-        if (!cancelled) setMessages({});
+        if (!canceled) setMessages({});
       });
 
     return () => {
-      cancelled = true;
+      canceled = true;
     };
   }, [locale]);
 

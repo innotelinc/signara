@@ -41,7 +41,7 @@ API_BASE=${API_BASE:-http://127.0.0.1:$(published_port api 8000 8000)}
 WEB_BASE=${WEB_BASE:-http://127.0.0.1:$(published_port frontend 3000 3000)}
 
 # curl exits 0 on a 502, so the status code is read explicitly; a refused
-# connection has no code at all, which is normalised to 000.
+# connection has no code at all, which is normalized to 000.
 http_code() { # <url> -> 3-digit code
   local code
   code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null) || code=000

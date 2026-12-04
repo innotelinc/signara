@@ -113,7 +113,7 @@ export default () => ({
     pass: readSecret('SMTP_PASS'),
     // The product's own sender identity. SMTP_FROM cannot serve both jobs: it is
     // the mailbox Alertmanager sends as (the alerts address), and an invitation
-    // arriving from "Signara Alerts <alertmanager@…>" is the wrong artefact
+    // arriving from "Signara Alerts <alertmanager@…>" is the wrong artifact
     // under the right transport. SMTP_PRODUCT_FROM is therefore its own key; the
     // fallback to SMTP_FROM keeps a deployment that has only ever set one
     // variable sending from its configured address rather than from a default
@@ -132,7 +132,7 @@ export default () => ({
     // accepts; set it explicitly when the relay authorises a different one.
     envelopeFrom: process.env.SMTP_ENVELOPE_FROM ?? process.env.SMTP_USER ?? '',
     // The name the relay's certificate is verified against (and the SNI offered).
-    // A relay dialled by its LAN address whose certificate names a host fails
+    // A relay dialed by its LAN address whose certificate names a host fails
     // verification outright: "Hostname/IP does not match certificate's
     // altnames". Naming the certificate here fixes that with verification ON —
     // `tls.rejectUnauthorized` stays at its default — so this is the setting to

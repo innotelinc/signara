@@ -198,7 +198,7 @@ describe('SignaturesService', () => {
       [SignatureEventType.SIGNED, {}, 'request.signed'],
       [SignatureEventType.SIGNED, { completed: true }, 'request.completed'],
       [SignatureEventType.DECLINED, {}, 'request.declined'],
-      [SignatureEventType.CANCELLED, {}, 'request.cancelled'],
+      [SignatureEventType.CANCELLED, {}, 'request.cancelled'], // us-english-ignore: wire status value
       [SignatureEventType.EXPIRED, {}, 'request.expired'],
       [SignatureEventType.REMINDED, {}, 'request.reminded'],
     ])('maps %s to %s', async (type, metadata, expected) => {

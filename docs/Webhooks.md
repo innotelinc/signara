@@ -38,7 +38,7 @@ rejected at registration rather than silently never firing.
 | `request.signed`    | one signer signs                              |
 | `request.completed` | the last required signature lands             |
 | `request.declined`  | a signer declines                             |
-| `request.cancelled` | a sender cancels or voids the request         |
+| `request.canceled` | a sender cancels or voids the request         |
 | `request.expired`   | the request expires un-signed                 |
 | `request.reminded`  | an automatic or manual reminder is sent       |
 | `ping`              | `POST /webhooks/:id/ping`                     |

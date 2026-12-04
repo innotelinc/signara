@@ -109,7 +109,7 @@ describe('TeamMembersTable', () => {
     const html = renderToString(<TeamMembersTable members={members} onRemove={() => {}} />);
     expect(html).toContain('Actions');
     // The OWNER seat is not removable (the API rejects it), so only the MEMBER row
-    // gets a Remove button — and it is labelled for screen readers.
+    // gets a Remove button — and it is labeled for screen readers.
     expect(html.match(/Remove<\/button>/g) ?? []).toHaveLength(1);
     expect(html).toContain('aria-label="Remove member@example.com"');
   });

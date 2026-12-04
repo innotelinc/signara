@@ -47,13 +47,13 @@ catalog's `widgets-name` group (now shipped in
 ("`{{count}}` attachment(s)") sit in the same group but are attachments UI, not
 field types. OpenSign's own marketing string claims **"14 field types"**
 (`benefit-14-field-types`) while the catalog groups **18** — an inconsistency in
-the source, not here; the catalog group is the behaviour to match.
+the source, not here; the catalog group is the behavior to match.
 
-**The vocabulary is the smaller half of this row.** The editor's behaviour is
+**The vocabulary is the smaller half of this row.** The editor's behavior is
 described by strings that assume features, so #81 is only satisfied if each of
 these exists:
 
-| Behaviour                                                                                     | OpenSign's string                                                                                                          |
+| Behavior                                                                                     | OpenSign's string                                                                                                          |
 | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Detect form fields already in an uploaded PDF (AcroForm) and offer to insert matching widgets | "We detected `{{count}}` form field(s) in the uploaded PDF. Would you like to automatically insert corresponding widgets?" |
 | Conditional visibility                                                                        | "This widget is hidden due to conditional logic."                                                                          |
@@ -100,7 +100,7 @@ never satisfy. Collecting an uploaded file into a request needs retention,
 scanning and access control of its own; recording a file _name_ would put a claim
 in the evidence the bytes do not support.
 
-Of the eight behaviours the strings imply, **two exist**: required fields are
+Of the eight behaviors the strings imply, **two exist**: required fields are
 enforced in the signing room _and_ in the API (a signature is refused while a
 required placement is blank), and an unnamed placement is named after its type.
 The other six — AcroForm detection on upload, conditional visibility, prefill,
@@ -223,7 +223,7 @@ Two things worth carrying explicitly:
 
 ### What Signara renders, and the accepted differences (#84, 2026-10-07)
 
-Signara has **no PDF certificate renderer**. The artefact is the structured
+Signara has **no PDF certificate renderer**. The artifact is the structured
 **evidence report** — `GET /signatures/requests/:id/evidence`
 (`SignaturesService.evidenceReport`) — plus the PKI `certificates` module
 (`provision`/`verify`/`revoke`) for a certificate-backed signature. The exit for

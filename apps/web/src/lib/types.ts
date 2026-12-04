@@ -9,7 +9,7 @@ export type DocumentStatus =
   | 'IN_PROGRESS'
   | 'COMPLETED'
   | 'VOIDED'
-  | 'CANCELLED'
+  | 'CANCELLED' // us-english-ignore: wire status value
   | 'EXPIRED';
 
 export interface DocumentVersion {

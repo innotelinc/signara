@@ -32,7 +32,7 @@ describe('normalizeBranding', () => {
     expect(normalizeBranding({ logoUrl: '/relative/logo.png' }).logoUrl).toBeNull();
   });
 
-  it('accepts only a hex colour, so free text cannot land in a style block', () => {
+  it('accepts only a hex color, so free text cannot land in a style block', () => {
     expect(normalizeBranding({ primaryColor: '#8A2BE2' }).primaryColor).toBe('#8A2BE2');
     expect(normalizeBranding({ primaryColor: '#abc' }).primaryColor).toBe('#abc');
     expect(normalizeBranding({ primaryColor: 'red;}</style>' }).primaryColor).toBe(

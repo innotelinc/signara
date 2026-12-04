@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button';
  * printed "Thank you" demonstrated the mail, not the product.
  *
  * The room lives here rather than in the page because a Next page module may
- * only export the fields Next recognises — a helper exported beside the page
+ * only export the fields Next recognizes — a helper exported beside the page
  * fails the build ("is not a valid Page export field"). Drawing the room in its
  * own module keeps the parts a test needs to render (the route transition and
  * the document page) importable, with ./page.tsx as the thin route on top.

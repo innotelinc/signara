@@ -22,7 +22,7 @@ export const WEBHOOK_EVENTS = [
   'request.signed',
   'request.completed',
   'request.declined',
-  'request.cancelled',
+  'request.cancelled', // us-english-ignore: webhook event name
   'request.expired',
   'request.reminded',
   'ping',

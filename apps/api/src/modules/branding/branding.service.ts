@@ -3,7 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { Branding, PLATFORM_BRANDING, normalizeBranding } from './branding';
 
 /**
- * Resolves the branding an outbound artefact should carry (issue #87).
+ * Resolves the branding an outbound artifact should carry (issue #87).
  *
  * The lookup is deliberately cheap and one row deep: mail is sent from a queue
  * worker, not a request, and a missing organization (or a deleted one) must not

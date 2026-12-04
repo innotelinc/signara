@@ -16,7 +16,7 @@ export const SYSTEM_ROLE_BY_MEMBERSHIP_ROLE: Record<MembershipRole, string> = {
 
 /** Resolves the seeded system Role id backing a MembershipRole (null if the
  * Role rows have not been seeded — falls back to today's no-permission
- * behaviour rather than failing). */
+ * behavior rather than failing). */
 export async function resolveSystemRoleId(
   prisma: PrismaService,
   role: MembershipRole,

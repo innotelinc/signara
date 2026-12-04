@@ -59,7 +59,7 @@ const STATUS_LABEL: Record<HealthStatus, string> = {
   disabled: 'Disabled',
 };
 
-/** Colour + copy for the health strip under each endpoint. */
+/** Color + copy for the health strip under each endpoint. */
 function healthDetail(health: EndpointHealth): { tone: string; text: string } {
   if (health.status === 'disabled') {
     return {

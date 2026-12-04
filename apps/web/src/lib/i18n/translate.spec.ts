@@ -113,7 +113,7 @@ describe('negotiateLocale', () => {
     expect(negotiateLocale('pt-BR,de;q=0.9,en;q=0.8')).toBe('de');
   });
 
-  it('honours q-values rather than header order', () => {
+  it('honors q-values rather than header order', () => {
     expect(negotiateLocale('en;q=0.5,fr;q=0.9')).toBe('fr');
   });
 
