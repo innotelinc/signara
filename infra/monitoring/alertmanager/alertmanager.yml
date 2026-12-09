@@ -36,7 +36,12 @@ templates:
   - '/etc/alertmanager/email.tmpl'
 
 route:
-  receiver: email
+  # Every page is offered to the remediator first, and the human inbox is a
+  # fallback rather than the destination: a condition this estate knows how to
+  # repair is repaired and silenced for a settling window, and only what it
+  # could not repair is mailed. A receiver that mails first and hopes somebody
+  # acts is why these pages read as noise.
+  receiver: remediator
   # Grouped by name and cluster, not by service: the 2026-11-18 outage produced one
   # `EstateCheckAbsent` per check with a different `service`, and grouping by service
   # turned one broken metrics path into 39 separate mails. One mail that lists them is
@@ -83,7 +88,7 @@ route:
     # purpose: the condition is measured in half-hours, not minutes.
     - matchers:
         - alertname = "EstateCheckAbsent"
-      receiver: email
+      receiver: remediator
       group_interval: 30m
       repeat_interval: 12h
     - matchers:
@@ -91,6 +96,19 @@ route:
       receiver: silent
 
 receivers:
+  # The gate in front of the inbox. It answers 200 immediately, tries the
+  # repair the alert names, silences what it fixed and escalates the rest by
+  # mail itself (with the commands it ran attached). Running on i1 because that
+  # is the host with SSH to every other one.
+  - name: remediator
+    webhook_configs:
+      - url: 'http://192.168.1.51:9099/webhook'
+        send_resolved: false
+        # A batch is one group; the remediator decides per alert.
+        max_alerts: 0
+
+  # Defined but no longer routed to. Kept so a future route, or a manual test,
+  # still has the verified relay settings beside the receiver that replaced it.
   - name: email
     email_configs:
       - to: '${ALERT_EMAIL_TO}'
