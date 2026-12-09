@@ -71,12 +71,29 @@ for svc in postgres redis meilisearch api frontend; do
 done
 
 # A restart count above zero means the container has already died at least once
-# since it was created — the exact thing a deploy that "looked fine" hides.
+# since it was created — the exact thing a deploy that "looked fine" hides. But
+# Docker never resets the counter: a container that crash-looped and then
+# recovered fails this gate for the rest of its life. On 2026-12-09 the API
+# restarted four times while the object store was unreachable, came back at
+# 07:05, and the healer then reported NOT SERVING every two minutes until the
+# next day, with postgres, the API and the frontend all healthy. Only a restart
+# that is still recent says the container may be flapping now; anything older is
+# history, and readiness below is what decides whether it serves.
+SMOKE_RESTART_WINDOW=${SMOKE_RESTART_WINDOW:-900}
 for svc in api frontend; do
   id=$("${COMPOSE[@]}" ps -q "$svc" 2>/dev/null | head -n 1)
   [ -n "$id" ] || continue
   n=$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)
-  if [ "${n:-0}" != 0 ]; then bad "$svc: RestartCount=$n"; else ok "$svc: no restarts"; fi
+  started=$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null || echo "")
+  started_epoch=$(date -d "$started" +%s 2>/dev/null || echo 0)
+  age=$(( $(date +%s) - started_epoch ))
+  if [ "${n:-0}" != 0 ] && [ "$age" -lt "$SMOKE_RESTART_WINDOW" ]; then
+    bad "$svc: RestartCount=$n, last start ${age}s ago"
+  elif [ "${n:-0}" != 0 ]; then
+    ok "$svc: $n earlier restart(s), up ${age}s"
+  else
+    ok "$svc: no restarts"
+  fi
 done
 
 # --- 2. API readiness ------------------------------------------------------
