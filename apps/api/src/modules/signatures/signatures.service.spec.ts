@@ -15,12 +15,17 @@ import { CertificatesService } from '../certificates/certificates.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { BrandingService } from '../branding/branding.service';
 import { PLATFORM_BRANDING } from '../branding/branding';
+import { EmailService } from '../mailer/mailer.service';
+import { DocumentSealService } from './seal.service';
+import { computeEventRowHash } from './audit-chain';
+import { hashAccessCode, hashEmailCode } from './signer-verification';
 import { Queue } from 'bullmq';
 
 describe('SignaturesService', () => {
   let service: SignaturesService;
 
-  const prismaMock = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const prismaMock: Record<string, any> = {
     signingRequest: {
       create: jest.fn(),
       findUnique: jest.fn(),
@@ -37,7 +42,8 @@ describe('SignaturesService', () => {
     },
     document: { findFirst: jest.fn(), findUniqueOrThrow: jest.fn(), update: jest.fn() },
     signature: { create: jest.fn() },
-    signatureEvent: { create: jest.fn(), findMany: jest.fn() },
+    signatureEvent: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
+    signerCheck: { update: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
     templateField: { findMany: jest.fn() },
     template: { findFirst: jest.fn() },
     requestField: {
@@ -46,7 +52,14 @@ describe('SignaturesService', () => {
       update: jest.fn(),
       count: jest.fn(),
     },
-    $transaction: jest.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
+    $executeRaw: jest.fn().mockResolvedValue(0),
+    // Array form runs the queries; callback form runs the interactive
+    // transaction against this same mock, so both call styles work.
+    $transaction: jest.fn((arg: unknown) =>
+      typeof arg === 'function'
+        ? (arg as (tx: unknown) => Promise<unknown>)(prismaMock)
+        : Promise.all(arg as Promise<unknown>[]),
+    ),
   };
 
   const queueMock = { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue;
@@ -59,7 +72,19 @@ describe('SignaturesService', () => {
   const minioMock = {
     getBuffer: jest.fn().mockResolvedValue(Buffer.from('pdf-bytes')),
     getPresignedUrl: jest.fn().mockResolvedValue('https://minio.test/document.pdf'),
+    put: jest.fn().mockResolvedValue({ key: 'stored' }),
   } as unknown as MinioService;
+  const mailerMock = {
+    sendSignerCodeMail: jest.fn().mockResolvedValue(true),
+    isConfigured: jest.fn().mockReturnValue(true),
+  };
+  const sealMock = {
+    finalizeRequest: jest.fn().mockResolvedValue({
+      sealedPdfSha256: 'sealed-sha',
+      evidenceSha256: 'evidence-sha',
+      finalizedAt: new Date(),
+    }),
+  };
 
   const user = {
     id: 'u-1',
@@ -81,6 +106,16 @@ describe('SignaturesService', () => {
     // two must answer an array (a request with no placements) for every case that
     // does not set them up itself.
     prismaMock.templateField.findMany.mockReset().mockResolvedValue([]);
+    prismaMock.signatureEvent.findFirst.mockReset().mockResolvedValue(null);
+    prismaMock.signatureEvent.findMany.mockReset().mockResolvedValue([]);
+    prismaMock.signerCheck.update.mockReset().mockResolvedValue({});
+    prismaMock.signer.findMany.mockReset().mockResolvedValue([]);
+    mailerMock.sendSignerCodeMail.mockReset().mockResolvedValue(true);
+    sealMock.finalizeRequest.mockReset().mockResolvedValue({
+      sealedPdfSha256: 'sealed-sha',
+      evidenceSha256: 'evidence-sha',
+      finalizedAt: new Date(),
+    });
     prismaMock.requestField.findMany.mockReset().mockResolvedValue([]);
     prismaMock.requestField.update.mockReset().mockResolvedValue({});
     // A request with no placements is the default; cases that place fields set it.
@@ -106,6 +141,8 @@ describe('SignaturesService', () => {
           provide: BrandingService,
           useValue: { forOrganization: jest.fn().mockResolvedValue(PLATFORM_BRANDING) },
         },
+        { provide: EmailService, useValue: mailerMock },
+        { provide: DocumentSealService, useValue: sealMock },
       ],
     }).compile();
 
@@ -559,7 +596,7 @@ describe('SignaturesService', () => {
 
       await service.sign(
         'sgn_token_one',
-        { type: 'TYPED' },
+        { type: 'TYPED', consent: true },
         {
           ipAddress: '10.0.0.9',
           userAgent: 'reception-tablet',
@@ -961,7 +998,7 @@ describe('SignaturesService', () => {
       await expect(
         service.sign(
           'sgn_token_one',
-          { type: 'TYPED' },
+          { type: 'TYPED', consent: true },
           { ipAddress: '10.0.0.9', userAgent: 'tablet' },
         ),
       ).rejects.toThrow('Complete the required field(s) first: Full name');
@@ -976,7 +1013,7 @@ describe('SignaturesService', () => {
       await expect(
         service.sign(
           'sgn_token_one',
-          { type: 'TYPED', fields: [{ id: 'rf-someone-else', value: 'x' }] },
+          { type: 'TYPED', consent: true, fields: [{ id: 'rf-someone-else', value: 'x' }] },
           { ipAddress: '10.0.0.9', userAgent: 'tablet' },
         ),
       ).rejects.toThrow('Unknown field(s) for this signer');
@@ -999,6 +1036,7 @@ describe('SignaturesService', () => {
         'sgn_token_one',
         {
           type: 'TYPED',
+          consent: true,
           fields: [
             { id: 'rf-1', value: 'Ada Lovelace' },
             { id: 'rf-2', value: true },
@@ -1086,6 +1124,635 @@ describe('SignaturesService', () => {
       });
       expect(report.envelope.signers[0].signatures[0]).toMatchObject({
         ipAddress: '203.0.113.5',
+      });
+    });
+  });
+
+  describe('tamper-evident evidence', () => {
+    const createdAt = new Date('2026-09-01T10:00:00.000Z');
+    const chainEvent = (metadata: Record<string, unknown>, rowHash: string) => ({
+      id: 'ev-1',
+      requestId: 'req-1',
+      signerId: 'sgn-1',
+      type: 'CREATED',
+      metadata,
+      ipAddress: null,
+      userAgent: null,
+      createdAt,
+      sequence: 1,
+      prevHash: null,
+      rowHash,
+    });
+    const completedRequest = (events: unknown[]) => ({
+      id: 'req-1',
+      organizationId: 'org-1',
+      mode: SigningMode.SEQUENTIAL,
+      status: DocumentStatus.COMPLETED,
+      createdAt,
+      completedAt: createdAt,
+      finalizedAt: createdAt,
+      sealedPdfKey: 'org-1/signed/req-1.pdf',
+      sealedPdfSha256: 'a'.repeat(64),
+      evidenceSha256: 'b'.repeat(64),
+      certificatePdfKey: 'org-1/certificates/req-1.pdf',
+      documentId: 'doc-1',
+      document: { id: 'doc-1', title: 'NDA', fileName: 'nda.pdf', checksumSha256: 'abc123' },
+      createdBy: null,
+      signers: [],
+      events,
+      fields: [],
+    });
+
+    it('reports an intact hash chain, its fingerprint and sealed artifacts', async () => {
+      const metadata = { createdBy: 'dana@signara.local' };
+      const rowHash = computeEventRowHash(null, {
+        id: 'ev-1',
+        requestId: 'req-1',
+        signerId: 'sgn-1',
+        type: 'CREATED',
+        metadata,
+        ipAddress: null,
+        userAgent: null,
+        createdAt: createdAt.toISOString(),
+        sequence: 1,
+      });
+      prismaMock.signingRequest.findFirst.mockResolvedValue(
+        completedRequest([chainEvent(metadata, rowHash)]),
+      );
+
+      const report = await service.evidenceReport(user, 'req-1');
+      const integrity = report.auditIntegrity as {
+        ok: boolean;
+        chainedEvents: number;
+        legacyEvents: number;
+        headHash: string | null;
+        fingerprint?: string;
+      };
+
+      expect(integrity).toMatchObject({
+        algorithm: 'SHA-256',
+        ok: true,
+        chainedEvents: 1,
+        legacyEvents: 0,
+        headHash: rowHash,
+      });
+      expect(integrity.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(report.artifacts).toMatchObject({
+        ready: true,
+        signedCopy: 'sealed',
+        certificate: 'sealed',
+      });
+      expect(report.auditTrail[0]).toMatchObject({ sequence: 1, prevHash: null, rowHash });
+    });
+
+    it('flags the first row whose metadata no longer matches its hash', async () => {
+      const rowHash = computeEventRowHash(null, {
+        id: 'ev-1',
+        requestId: 'req-1',
+        signerId: 'sgn-1',
+        type: 'CREATED',
+        metadata: { createdBy: 'original@signara.local' },
+        ipAddress: null,
+        userAgent: null,
+        createdAt: createdAt.toISOString(),
+        sequence: 1,
+      });
+      prismaMock.signingRequest.findFirst.mockResolvedValue(
+        completedRequest([chainEvent({ createdBy: 'edited@signara.local' }, rowHash)]),
+      );
+
+      const report = await service.evidenceReport(user, 'req-1');
+      expect(report.auditIntegrity).toMatchObject({
+        algorithm: 'SHA-256',
+        ok: false,
+        chainedEvents: 1,
+        legacyEvents: 0,
+        brokenAtSequence: 1,
+      });
+    });
+  });
+
+  describe('signer identity checks and consent', () => {
+    const checkRow = (over: Record<string, unknown> = {}) => ({
+      signerId: 's-1',
+      accessCodeHash: null,
+      accessCodeAttempts: 0,
+      accessCodeLockedUntil: null,
+      requireEmailCode: false,
+      emailCodeHash: null,
+      emailCodeExpiresAt: null,
+      emailCodeAttempts: 0,
+      emailCodeSentAt: null,
+      verifiedAt: null,
+      verifiedMethod: null,
+      ...over,
+    });
+    const signerWithCheck = (check: Record<string, unknown> | null) => ({
+      id: 's-1',
+      requestId: 'req-1',
+      email: 'a@x.io',
+      name: 'Ada',
+      role: SignerRole.SIGNER,
+      status: SignerStatus.VIEWED,
+      orderIndex: 0,
+      authMethod: null,
+      userId: null,
+      token: 'sgn_token_one',
+      check,
+      request: {
+        status: DocumentStatus.AWAITING_SIGNATURE,
+        documentId: 'doc-1',
+        mode: SigningMode.PARALLEL,
+        organizationId: 'org-1',
+        deadline: null,
+        title: 'Contract',
+        message: null,
+        document: {
+          id: 'doc-1',
+          title: 'Contract',
+          fileName: 'contract.pdf',
+          fileKey: 'org-1/documents/doc-1.pdf',
+        },
+      },
+    });
+    const localSigningSigner = (over: Record<string, unknown> = {}) => ({
+      id: 's-1',
+      requestId: 'req-1',
+      email: 'a@x.io',
+      role: SignerRole.SIGNER,
+      status: SignerStatus.VIEWED,
+      orderIndex: 0,
+      authMethod: null,
+      userId: null,
+      token: 'sgn_token_one',
+      check: null,
+      request: {
+        status: DocumentStatus.AWAITING_SIGNATURE,
+        documentId: 'doc-1',
+        mode: SigningMode.PARALLEL,
+        organizationId: 'org-1',
+        deadline: null,
+        document: {
+          id: 'doc-1',
+          title: 'Contract',
+          fileName: 'contract.pdf',
+          fileKey: 'org-1/documents/doc-1.pdf',
+        },
+      },
+      ...over,
+    });
+    const primeLocalSign = () => {
+      prismaMock.signer.findUnique.mockResolvedValue(localSigningSigner());
+      prismaMock.document.findUniqueOrThrow.mockResolvedValue({
+        id: 'doc-1',
+        fileKey: 'org-1/documents/doc-1.pdf',
+      });
+      prismaMock.signature.create.mockResolvedValue({
+        id: 'sig-1',
+        type: 'TYPED',
+        certificateSerial: null,
+        certificateId: null,
+      });
+      prismaMock.signingRequest.findUnique.mockResolvedValue({
+        id: 'req-1',
+        documentId: 'doc-1',
+        signers: [],
+      });
+    };
+
+    it('withholds the document and signing until a required check is passed', async () => {
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(checkRow({ accessCodeHash: 'scrypt$salt$hash' })),
+      );
+
+      const session = await service.publicSession('sgn_token_one', {});
+
+      expect(session.document.downloadUrl).toBeNull();
+      expect(session.allowsSigning).toBe(false);
+      expect(session.requestedFields).toEqual([]);
+      expect(session.verification).toMatchObject({ required: ['access_code'], verified: false });
+      expect(prismaMock.signer.update).not.toHaveBeenCalled();
+      expect(prismaMock.signatureEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('opens the session once the required check is satisfied', async () => {
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(
+          checkRow({
+            accessCodeHash: 'scrypt$salt$hash',
+            verifiedMethod: 'access_code',
+            verifiedAt: new Date(),
+          }),
+        ),
+      );
+
+      const session = await service.publicSession('sgn_token_one', {});
+
+      expect(session.allowsSigning).toBe(true);
+      expect(session.document.downloadUrl).toBe('https://minio.test/document.pdf');
+      expect(session.verification).toMatchObject({ required: ['access_code'], verified: true });
+    });
+
+    it('refuses a signature from a signer who has not passed the checks', async () => {
+      primeLocalSign();
+      prismaMock.signer.findUnique.mockResolvedValue(
+        localSigningSigner({ check: checkRow({ requireEmailCode: true }) }),
+      );
+
+      await expect(
+        service.sign('sgn_token_one', { type: 'TYPED', consent: true }, { ipAddress: '10.0.0.9' }),
+      ).rejects.toThrow('Verify your identity before signing');
+      expect(prismaMock.signature.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a signature without ESIGN/UETA consent', async () => {
+      primeLocalSign();
+
+      await expect(
+        service.sign('sgn_token_one', { type: 'TYPED' }, { ipAddress: '10.0.0.9' }),
+      ).rejects.toThrow('Confirm your consent');
+      expect(prismaMock.signature.create).not.toHaveBeenCalled();
+    });
+
+    it('checks an access code, counts failures and records VERIFIED on success', async () => {
+      configValues['auth.jwtAccessSecret'] = 'test-secret';
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(checkRow({ accessCodeHash: hashAccessCode('AB12-CD') })),
+      );
+
+      await expect(service.verifyAccessCode('sgn_token_one', 'WRONG1', {})).rejects.toThrow(
+        'access code is not correct',
+      );
+      expect(prismaMock.signerCheck.update).toHaveBeenCalledWith({
+        where: { signerId: 's-1' },
+        data: expect.objectContaining({ accessCodeAttempts: 1, accessCodeLockedUntil: null }),
+      });
+      prismaMock.signerCheck.update.mockClear();
+
+      const result = await service.verifyAccessCode('sgn_token_one', 'ab12-cd', {
+        ipAddress: '10.0.0.9',
+      });
+
+      expect(result).toEqual({ success: true, verified: true, methods: ['access_code'] });
+      expect(prismaMock.signerCheck.update).toHaveBeenCalledWith({
+        where: { signerId: 's-1' },
+        data: expect.objectContaining({ verifiedMethod: 'access_code' }),
+      });
+      expect(prismaMock.signatureEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: SignatureEventType.VERIFIED,
+          metadata: expect.objectContaining({ method: 'access_code' }),
+        }),
+      });
+    });
+
+    it('emails a one-time code, throttles resends and verifies the code', async () => {
+      configValues['auth.jwtAccessSecret'] = 'test-secret';
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(checkRow({ requireEmailCode: true })),
+      );
+
+      const sent = await service.requestEmailCode('sgn_token_one');
+
+      expect(sent).toMatchObject({ sent: true, resendAfterSeconds: 60 });
+      expect(mailerMock.sendSignerCodeMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          signerEmail: 'a@x.io',
+          documentTitle: 'Contract',
+          code: expect.stringMatching(/^\d{6}$/),
+        }),
+      );
+      const code = mailerMock.sendSignerCodeMail.mock.calls[0][0].code as string;
+      const storedHash = hashEmailCode(code, 'test-secret');
+      prismaMock.signerCheck.update.mockClear();
+      prismaMock.signatureEvent.create.mockClear();
+
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(
+          checkRow({
+            requireEmailCode: true,
+            emailCodeHash: storedHash,
+            emailCodeSentAt: new Date(),
+            emailCodeExpiresAt: new Date(Date.now() + 600_000),
+          }),
+        ),
+      );
+      await expect(service.requestEmailCode('sgn_token_one')).rejects.toThrow(
+        'before requesting another code',
+      );
+
+      const wrong = code === '000000' ? '111111' : '000000';
+      await expect(service.verifyEmailCode('sgn_token_one', wrong, {})).rejects.toThrow(
+        'not correct',
+      );
+      const verified = await service.verifyEmailCode('sgn_token_one', code, {
+        ipAddress: '10.0.0.9',
+      });
+
+      expect(verified).toEqual({ success: true, verified: true, methods: ['email_code'] });
+      expect(prismaMock.signatureEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: SignatureEventType.VERIFIED,
+          metadata: expect.objectContaining({ method: 'email_code' }),
+        }),
+      });
+    });
+
+    it('stores a drawn signature PNG in object storage and records consent', async () => {
+      primeLocalSign();
+      prismaMock.signer.findUnique.mockResolvedValue(localSigningSigner({ check: null }));
+      const png = Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        Buffer.from('drawn-signature'),
+      ]);
+
+      const result = await service.sign(
+        'sgn_token_one',
+        {
+          type: 'DRAWN',
+          consent: true,
+          signatureData: `data:image/png;base64,${png.toString('base64')}`,
+        },
+        { ipAddress: '10.0.0.9' },
+      );
+
+      expect(result.success).toBe(true);
+      const put = (minioMock as unknown as { put: jest.Mock }).put;
+      expect(put).toHaveBeenCalledWith(
+        expect.stringMatching(/^org-1\/signatures\/req-1\/.+\.png$/),
+        png,
+        'image/png',
+        expect.stringMatching(/^[a-f0-9]{64}$/),
+      );
+      expect(prismaMock.signature.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: 'DRAWN',
+          imageKey: expect.stringMatching(/^org-1\/signatures\/req-1\//),
+        }),
+      });
+      expect(prismaMock.signer.update).toHaveBeenCalledWith({
+        where: { id: 's-1' },
+        data: expect.objectContaining({
+          consentedAt: expect.any(Date),
+          consentVersion: 'esign-v1',
+        }),
+      });
+    });
+
+    it('rejects a drawn signature that is not a PNG image', async () => {
+      primeLocalSign();
+      prismaMock.signer.findUnique.mockResolvedValue(localSigningSigner({ check: null }));
+
+      await expect(
+        service.sign(
+          'sgn_token_one',
+          { type: 'DRAWN', consent: true, signatureData: 'data:image/png;base64,aGVsbG8=' },
+          {},
+        ),
+      ).rejects.toThrow('not a valid PNG');
+      expect(prismaMock.signature.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('sender controls', () => {
+    it('corrects a signer email, rotates the token, resets checks and records the change', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValue({
+        id: 'req-1',
+        organizationId: 'org-1',
+        status: DocumentStatus.AWAITING_SIGNATURE,
+        mode: SigningMode.PARALLEL,
+        signers: [
+          {
+            id: 's-1',
+            email: 'old@x.io',
+            name: 'Ada',
+            role: SignerRole.SIGNER,
+            status: SignerStatus.INVITED,
+            orderIndex: 0,
+            check: { signerId: 's-1', accessCodeHash: 'scrypt$a$b', requireEmailCode: false },
+          },
+        ],
+      });
+      prismaMock.signer.update.mockResolvedValue({
+        id: 's-1',
+        email: 'new@x.io',
+        name: 'Ada',
+        role: SignerRole.SIGNER,
+        status: SignerStatus.INVITED,
+        orderIndex: 0,
+      });
+
+      const result = await service.correctSigner(user, 'req-1', 's-1', { email: 'New@X.io' });
+
+      expect(result).toMatchObject({
+        success: true,
+        changed: true,
+        signer: { email: 'new@x.io' },
+      });
+      expect(prismaMock.signer.update).toHaveBeenCalledWith({
+        where: { id: 's-1' },
+        data: expect.objectContaining({
+          email: 'new@x.io',
+          token: expect.stringMatching(/^sgn_/),
+          status: SignerStatus.INVITED,
+        }),
+      });
+      expect(prismaMock.signerCheck.update).toHaveBeenCalledWith({
+        where: { signerId: 's-1' },
+        data: expect.objectContaining({ verifiedAt: null, verifiedMethod: null }),
+      });
+      expect(queueMock.add).toHaveBeenCalledWith(
+        'send-signing-invite',
+        expect.objectContaining({ requestId: 'req-1', signerId: 's-1' }),
+        expect.anything(),
+      );
+      expect(prismaMock.signatureEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: SignatureEventType.SIGNER_CORRECTED,
+          metadata: expect.objectContaining({ previousEmail: 'old@x.io', email: 'new@x.io' }),
+        }),
+      });
+    });
+
+    it('refuses to correct a signer to an email already on the request', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValue({
+        id: 'req-1',
+        organizationId: 'org-1',
+        status: DocumentStatus.AWAITING_SIGNATURE,
+        mode: SigningMode.PARALLEL,
+        signers: [
+          {
+            id: 's-1',
+            email: 'old@x.io',
+            name: 'Ada',
+            role: 'SIGNER',
+            status: SignerStatus.INVITED,
+            orderIndex: 0,
+            check: null,
+          },
+          {
+            id: 's-2',
+            email: 'taken@x.io',
+            name: 'Bob',
+            role: 'SIGNER',
+            status: SignerStatus.INVITED,
+            orderIndex: 1,
+            check: null,
+          },
+        ],
+      });
+
+      await expect(
+        service.correctSigner(user, 'req-1', 's-1', { email: 'taken@x.io' }),
+      ).rejects.toThrow('already uses that email');
+      expect(prismaMock.signer.update).not.toHaveBeenCalled();
+    });
+
+    it('copies a request into a fresh one with cleared field values and fresh invitations', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValue({
+        id: 'req-1',
+        organizationId: 'org-1',
+        status: DocumentStatus.COMPLETED,
+        documentId: 'doc-1',
+        title: 'Contract',
+        message: 'Please sign',
+        mode: SigningMode.SEQUENTIAL,
+        deadline: null,
+        document: { id: 'doc-1', title: 'Contract' },
+        signers: [
+          {
+            id: 's-1',
+            email: 'a@x.io',
+            name: 'A',
+            role: SignerRole.SIGNER,
+            orderIndex: 0,
+            check: null,
+          },
+          {
+            id: 's-2',
+            email: 'b@x.io',
+            name: 'B',
+            role: SignerRole.SIGNER,
+            orderIndex: 1,
+            check: { accessCodeHash: 'scrypt$a$b', requireEmailCode: true },
+          },
+        ],
+        fields: [
+          {
+            id: 'f-1',
+            requestId: 'req-1',
+            signerId: 's-1',
+            type: FieldType.NAME,
+            name: 'Name',
+            key: 'name',
+            isRequired: true,
+            pageNumber: 1,
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+            options: null,
+            value: 'Ada',
+            filledAt: new Date(),
+            createdAt: new Date(),
+          },
+        ],
+      });
+      prismaMock.signingRequest.create.mockResolvedValue({
+        id: 'req-2',
+        signers: [
+          { id: 'n-1', orderIndex: 0, status: SignerStatus.INVITED },
+          { id: 'n-2', orderIndex: 1, status: SignerStatus.PENDING },
+        ],
+      });
+      prismaMock.signingRequest.findUniqueOrThrow.mockResolvedValue({ id: 'req-2', signers: [] });
+      prismaMock.signingRequest.findUnique.mockResolvedValue({ organizationId: 'org-1' });
+
+      const result = await service.copyRequest(user, 'req-1');
+
+      expect(result.id).toBe('req-2');
+      const created = prismaMock.signingRequest.create.mock.calls[0][0].data;
+      expect(created).toMatchObject({
+        organizationId: 'org-1',
+        documentId: 'doc-1',
+        title: 'Contract',
+        mode: SigningMode.SEQUENTIAL,
+        status: DocumentStatus.AWAITING_SIGNATURE,
+      });
+      expect(created.signers.create[0]).toMatchObject({
+        email: 'a@x.io',
+        status: SignerStatus.INVITED,
+        token: expect.stringMatching(/^sgn_/),
+      });
+      expect(created.signers.create[0].token).not.toBe('sgn_token_one');
+      expect(created.signers.create[1]).toMatchObject({
+        email: 'b@x.io',
+        status: SignerStatus.PENDING,
+        check: { create: { accessCodeHash: 'scrypt$a$b', requireEmailCode: true } },
+      });
+      expect(prismaMock.requestField.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ requestId: 'req-2', signerId: 'n-1' })],
+      });
+      expect(prismaMock.requestField.createMany.mock.calls[0][0].data[0]).not.toHaveProperty(
+        'value',
+      );
+      expect(prismaMock.document.update).toHaveBeenCalledWith({
+        where: { id: 'doc-1' },
+        data: { status: DocumentStatus.AWAITING_SIGNATURE },
+      });
+      expect(queueMock.add).toHaveBeenCalledWith(
+        'send-signing-invite',
+        expect.objectContaining({ requestId: 'req-2', signerId: 'n-1' }),
+        expect.anything(),
+      );
+      expect(prismaMock.signatureEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: SignatureEventType.CREATED,
+          metadata: expect.objectContaining({ copiedFrom: 'req-1', fieldsPlaced: 1 }),
+        }),
+      });
+    });
+
+    it('finalizes a completed request and refuses an active one', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValueOnce({
+        id: 'req-1',
+        status: DocumentStatus.COMPLETED,
+      });
+      const result = await service.finalize(user, 'req-1');
+      expect(result).toMatchObject({ success: true, sealedPdfSha256: 'sealed-sha' });
+      expect(sealMock.finalizeRequest).toHaveBeenCalledWith('req-1');
+
+      prismaMock.signingRequest.findFirst.mockResolvedValueOnce({
+        id: 'req-2',
+        status: DocumentStatus.AWAITING_SIGNATURE,
+      });
+      await expect(service.finalize(user, 'req-2')).rejects.toThrow(
+        'Only a completed request can be sealed',
+      );
+    });
+
+    it('returns a presigned URL for the sealed copy or certificate', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValue({
+        id: 'req-1',
+        title: 'Contract',
+        sealedPdfKey: 'org-1/signed/req-1.pdf',
+        sealedPdfSha256: 'a'.repeat(64),
+        certificatePdfKey: 'org-1/certificates/req-1.pdf',
+        evidenceSha256: 'b'.repeat(64),
+        document: { title: 'Contract', fileName: 'contract.pdf' },
+      });
+
+      const signed = await service.downloadArtifact(user, 'req-1', 'signed');
+      expect(signed).toEqual({
+        url: 'https://minio.test/document.pdf',
+        sha256: 'a'.repeat(64),
+        fileName: 'Contract-signed.pdf',
+      });
+      const certificate = await service.downloadArtifact(user, 'req-1', 'certificate');
+      expect(certificate).toEqual({
+        url: 'https://minio.test/document.pdf',
+        sha256: 'b'.repeat(64),
+        fileName: 'Contract-certificate.pdf',
       });
     });
   });

@@ -129,6 +129,14 @@ enum SignatureEventType {
   // own value because the two are different facts about how a signature was
   // collected, and the evidence trail must not read one as the other.
   HANDED_OVER
+  // The signer passed an identity check (access code or email one-time code)
+  // before seeing or signing the document. Kept apart from VIEWED so the
+  // evidence says how the signer was checked, not only that the link opened.
+  VERIFIED
+  // The sender corrected a signer's name or email address after sending. A
+  // corrected email makes the old signing link stop working and issues a new
+  // invitation, so the trail records the change rather than hiding it.
+  SIGNER_CORRECTED
 }
 
 enum WorkflowRuleAction {
@@ -554,6 +562,16 @@ model SigningRequest {
   updatedAt      DateTime      @updatedAt
   completedAt    DateTime?
   createdById    String?
+  // Sealed artifacts produced when the request completes: a PAdES-sealed copy
+  // of the signed PDF and a sealed audit certificate. Both hashes are public
+  // lookup keys for the /verify page — anyone holding the exact file can check
+  // that Signara produced it, without an account.
+  sealedPdfKey       String?
+  sealedPdfSha256    String?
+  sealedPdfSizeBytes BigInt?
+  certificatePdfKey  String?
+  evidenceSha256     String?
+  finalizedAt        DateTime?
 
   organization  Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   document      Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -567,6 +585,8 @@ model SigningRequest {
   @@index([organizationId, status])
   @@index([documentId])
   @@index([status, deadline])
+  @@index([sealedPdfSha256])
+  @@index([evidenceSha256])
 }
 
 model Signer {
@@ -583,6 +603,11 @@ model Signer {
   signedAt      DateTime?
   reminderCount Int          @default(0)
   authMethod    String?
+  // Consent to use electronic records and signatures, captured when the signer
+  // signs. Kept on the signer row so the evidence can show what was agreed and
+  // which disclosure version they saw.
+  consentedAt    DateTime?
+  consentVersion String?
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -591,10 +616,37 @@ model Signer {
   signatures Signature[]
   events     SignatureEvent[]
   fields     RequestField[]
+  check      SignerCheck?
 
   @@unique([requestId, email])
   @@index([status])
   @@index([requestId, orderIndex])
+}
+
+/// Extra identity checks a sender can ask of one signer before the signing
+/// room opens: an access code the sender hands over another way, or a
+/// one-time code emailed when the signer opens the link. Kept apart from
+/// `Signer` so no list or include of signers can leak the stored hashes.
+model SignerCheck {
+  signerId              String    @id
+  /// scrypt hash of the normalized access code; null when not required.
+  accessCodeHash        String?
+  accessCodeAttempts    Int       @default(0)
+  accessCodeLockedUntil DateTime?
+  /// When true, opening the link emails a fresh one-time code to the signer.
+  requireEmailCode      Boolean   @default(false)
+  /// HMAC-SHA256 of the current one-time code; null until one is requested.
+  emailCodeHash         String?
+  emailCodeExpiresAt    DateTime?
+  emailCodeAttempts     Int       @default(0)
+  emailCodeSentAt       DateTime?
+  verifiedAt            DateTime?
+  /// Comma-separated methods that were satisfied, e.g. "access_code,email_code".
+  verifiedMethod        String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  signer Signer @relation(fields: [signerId], references: [id], onDelete: Cascade)
 }
 
 model Signature {
@@ -627,6 +679,12 @@ model Signature {
   @@index([certificateId])
 }
 
+/// One event in a signing request's history.
+///
+/// Events form a hash chain per request: every chained row stores the hash of
+/// the row before it and a SHA-256 over its own fields, so editing, removing
+/// or reordering a row breaks the chain from that point on. Rows written
+/// before the chain existed have no `sequence` and are left out of it.
 model SignatureEvent {
   id        String             @id @default(uuid())
   requestId String
@@ -636,10 +694,14 @@ model SignatureEvent {
   ipAddress String?
   userAgent String?
   createdAt DateTime           @default(now())
+  sequence  Int?
+  prevHash  String?
+  rowHash   String?
 
   request SigningRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
   signer  Signer?        @relation(fields: [signerId], references: [id], onDelete: SetNull)
 
+  @@unique([requestId, sequence])
   @@index([requestId, createdAt])
   @@index([signerId])
 }

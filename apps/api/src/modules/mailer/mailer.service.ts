@@ -9,6 +9,7 @@ import {
   renderReminderEmail,
   renderNotificationEmail,
   renderCompletionEmail,
+  renderSignerCodeEmail,
 } from './email-templates';
 
 export interface MailMessage {
@@ -33,6 +34,16 @@ export interface CompletionMailContext {
   organizationId?: string | null;
 }
 
+export interface SignerCodeMailContext {
+  signerName?: string | null;
+  signerEmail: string;
+  documentTitle: string;
+  code: string;
+  expiresInMinutes: number;
+  /** Resolves the tenant's branding; absent means the platform identity. */
+  organizationId?: string | null;
+}
+
 export interface SigningMailContext {
   signerName?: string | null;
   signerEmail: string;
@@ -43,6 +54,10 @@ export interface SigningMailContext {
   signUrl: string;
   /** 'invite' | 'reminder' */
   kind: 'invite' | 'reminder';
+  /** The sender asked for an access code the signer gets another way. */
+  accessCodeRequired?: boolean;
+  /** The sender asked for an emailed one-time code when the link opens. */
+  emailCodeRequired?: boolean;
   /** Resolves the tenant's branding; absent means the platform identity. */
   organizationId?: string | null;
 }
@@ -110,6 +125,17 @@ export class EmailService {
     const branding = await this.resolveBranding(ctx.organizationId);
     const { html, text, subject } = renderCompletionEmail(ctx, branding);
     return this.send({ to: ctx.senderEmail, subject, html, text });
+  }
+
+  /**
+   * Sends a signer the one-time code that unlocks a signing session when the
+   * sender asked for an email identity check. Sent to the signer's own address
+   * under the tenant's branding; the code is never returned by the API.
+   */
+  async sendSignerCodeMail(ctx: SignerCodeMailContext): Promise<boolean> {
+    const branding = await this.resolveBranding(ctx.organizationId);
+    const { html, text, subject } = renderSignerCodeEmail(ctx, branding);
+    return this.send({ to: ctx.signerEmail, subject, html, text });
   }
 
   /** Sends a generic notification email (in-app notification digests etc.). */

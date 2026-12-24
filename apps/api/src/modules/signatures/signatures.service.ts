@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -27,7 +29,37 @@ import { CertificatesService, CertificateEvidence } from '../certificates/certif
 import { unsignedAssurance } from '../certificates/identity-assurance';
 import { WebhooksService, WebhookEvent } from '../webhooks/webhooks.service';
 import { BrandingService } from '../branding/branding.service';
+import { EmailService } from '../mailer/mailer.service';
 import { AuthenticatedUser } from '../../common/types';
+import { sha256Hex } from '../../common/crypto';
+import {
+  AuditChainRow,
+  auditFingerprint,
+  computeEventRowHash,
+  normalizeMetadataForChain,
+  verifyEventChain,
+} from './audit-chain';
+import { DocumentSealService } from './seal.service';
+import {
+  ACCESS_CODE_LOCK_MS,
+  ACCESS_CODE_MAX_ATTEMPTS,
+  ACCESS_CODE_MAX_LENGTH,
+  ACCESS_CODE_MIN_LENGTH,
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_CODE_RESEND_SECONDS,
+  EMAIL_CODE_TTL_MS,
+  addSatisfiedMethod,
+  checkAccessCode,
+  checkEmailCode,
+  emailCodeResendSeconds,
+  generateEmailCode,
+  hashAccessCode,
+  hashEmailCode,
+  isVerificationComplete,
+  normalizeCode,
+  requiredSignerChecks,
+  satisfiedMethods,
+} from './signer-verification';
 
 /** A placed field's value, as submitted by the signer filling it. */
 export interface FieldValueInput {
@@ -52,6 +84,10 @@ export interface CreateRequestInput {
     name?: string;
     role?: SignerRole;
     orderIndex?: number;
+    /** A code the sender hands the signer another way before they can sign. */
+    accessCode?: string;
+    /** Email the signer a one-time code when they open the signing link. */
+    requireEmailCode?: boolean;
   }>;
   workflowRules?: Array<{
     orderIndex: number;
@@ -124,6 +160,8 @@ export class SignaturesService {
     @InjectQueue('signing') private readonly signingQueue: Queue,
     private readonly webhooks: WebhooksService,
     private readonly branding: BrandingService,
+    private readonly mailer: EmailService,
+    private readonly seals: DocumentSealService,
   ) {}
 
   // ------------------------------------------------------------ create ----
@@ -149,6 +187,19 @@ export class SignaturesService {
       throw new BadRequestException('Duplicate signer emails are not allowed');
     if (new Set(orderedSigners.map((s) => s.orderIndex)).size !== orderedSigners.length) {
       throw new BadRequestException('Signer orderIndex values must be unique');
+    }
+    for (const signer of orderedSigners) {
+      if (signer.accessCode !== undefined) {
+        const normalized = normalizeCode(signer.accessCode);
+        if (
+          normalized.length < ACCESS_CODE_MIN_LENGTH ||
+          normalized.length > ACCESS_CODE_MAX_LENGTH
+        ) {
+          throw new BadRequestException(
+            `Access codes must be ${ACCESS_CODE_MIN_LENGTH}-${ACCESS_CODE_MAX_LENGTH} characters`,
+          );
+        }
+      }
     }
 
     // A new request creates its own signers, so arbitrary persisted signer IDs
@@ -194,6 +245,15 @@ export class SignaturesService {
                 ? SignerStatus.PENDING
                 : SignerStatus.INVITED,
             token: this.generateToken(),
+            check:
+              s.accessCode || s.requireEmailCode
+                ? {
+                    create: {
+                      accessCodeHash: s.accessCode ? hashAccessCode(s.accessCode) : null,
+                      requireEmailCode: Boolean(s.requireEmailCode),
+                    },
+                  }
+                : undefined,
           })),
         },
         workflowRules: input.workflowRules?.length
@@ -288,14 +348,31 @@ export class SignaturesService {
       where: { id, organizationId: orgId },
       include: {
         document: { select: { id: true, title: true, fileName: true, fileKey: true } },
-        signers: { orderBy: { orderIndex: 'asc' } },
+        signers: { orderBy: { orderIndex: 'asc' }, include: { check: true } },
         events: { orderBy: { createdAt: 'asc' } },
         signatures: true,
+        fields: { orderBy: [{ pageNumber: 'asc' }, { createdAt: 'asc' }] },
         workflowRules: { orderBy: { orderIndex: 'asc' } },
       },
     });
     if (!request) throw new NotFoundException('Signing request not found');
-    return request;
+    const { signers, events, ...rest } = request;
+    return {
+      ...rest,
+      events,
+      auditIntegrity: this.auditIntegrity(events),
+      // Never hand the stored check hashes to a caller; the sender only needs
+      // to know which checks are required and whether the signer passed them.
+      signers: signers.map(({ check, ...signer }) => ({
+        ...signer,
+        verification: {
+          accessCodeRequired: Boolean(check?.accessCodeHash),
+          emailCodeRequired: Boolean(check?.requireEmailCode),
+          verifiedAt: check?.verifiedAt ?? null,
+          verifiedMethod: check?.verifiedMethod ?? null,
+        },
+      })),
+    };
   }
 
   // -------------------------------------------------------- public flow ---
@@ -328,6 +405,7 @@ export class SignaturesService {
             document: { select: { id: true, title: true, fileName: true, fileKey: true } },
           },
         },
+        check: true,
       },
     });
     if (
@@ -341,6 +419,48 @@ export class SignaturesService {
     if (signer.request.deadline && signer.request.deadline < new Date()) {
       await this.markRequestExpired(signer.requestId);
       throw new NotFoundException('Signing session has expired');
+    }
+
+    const requiredChecks = requiredSignerChecks(signer.check);
+    if (!isVerificationComplete(signer.check)) {
+      // Do not hand over the document or advance the signer to VIEWED until the
+      // sender's identity checks are passed: the point of a check is to gate
+      // the document itself, not only the Sign button.
+      return {
+        requestId: signer.requestId,
+        title: signer.request.title ?? signer.request.document.title,
+        document: {
+          id: signer.request.document.id,
+          fileName: signer.request.document.fileName,
+          downloadUrl: null,
+        },
+        signer: {
+          id: signer.id,
+          email: signer.email,
+          name: signer.name,
+          role: signer.role,
+          status: signer.status,
+          orderIndex: signer.orderIndex,
+        },
+        message: signer.request.message,
+        deadline: signer.request.deadline,
+        mode: signer.request.mode,
+        allowsSigning: false,
+        branding: await this.branding.forOrganization(signer.request.organizationId),
+        authMethod:
+          signer.role === SignerRole.SIGNER ? (signer.userId ? 'oidc' : 'email') : 'email',
+        requestedFields: [],
+        verification: {
+          required: requiredChecks,
+          satisfied: satisfiedMethods(signer.check?.verifiedMethod),
+          verified: false,
+          emailCode: {
+            sentAt: signer.check?.emailCodeSentAt ?? null,
+            expiresAt: signer.check?.emailCodeExpiresAt ?? null,
+            resendAfterSeconds: emailCodeResendSeconds(signer.check?.emailCodeSentAt ?? null),
+          },
+        },
+      };
     }
 
     const canSignNow =
@@ -391,6 +511,12 @@ export class SignaturesService {
       branding: await this.branding.forOrganization(signer.request.organizationId),
 
       authMethod: signer.role === SignerRole.SIGNER ? (signer.userId ? 'oidc' : 'email') : 'email',
+      verification: {
+        required: requiredChecks,
+        satisfied: satisfiedMethods(signer.check?.verifiedMethod),
+        verified: true,
+        emailCode: { sentAt: null, expiresAt: null, resendAfterSeconds: 0 },
+      },
       // Only the fields *this* signer must fill. A placement belongs to one
       // signer (TemplateField.assigneeOrder), and showing another signer's
       // fields here would invite them to fill evidence that is not theirs.
@@ -409,6 +535,12 @@ export class SignaturesService {
       signatureData?: string;
       certificateId?: string;
       signatureValue?: string;
+      /**
+       * Whether the signer agreed to use electronic records and signatures.
+       * Recorded with the signature as the ESIGN/UETA consent evidence.
+       */
+      consent?: boolean;
+      consentVersion?: string;
       /** Values for the placed fields this signer must fill. */
       fields?: FieldValueInput[];
     },
@@ -416,7 +548,7 @@ export class SignaturesService {
   ) {
     const signer = await this.prisma.signer.findUnique({
       where: { token },
-      include: { request: true },
+      include: { request: true, check: true },
     });
     if (!signer) throw new NotFoundException('Signing session not found');
     if (!['AWAITING_SIGNATURE', 'IN_PROGRESS'].includes(signer.request.status)) {
@@ -431,6 +563,14 @@ export class SignaturesService {
     if (signer.status === SignerStatus.SIGNED) throw new ConflictException('Already signed');
     if (signer.status === SignerStatus.DECLINED)
       throw new ConflictException('Signing session was declined');
+    if (!isVerificationComplete(signer.check)) {
+      throw new ForbiddenException('Verify your identity before signing this document');
+    }
+    if (input.consent !== true) {
+      throw new BadRequestException(
+        'Confirm your consent to use electronic records and signatures before signing',
+      );
+    }
     if (
       (signer.status !== SignerStatus.INVITED && signer.status !== SignerStatus.VIEWED) ||
       !(await this.canSignerAct(signer))
@@ -476,6 +616,18 @@ export class SignaturesService {
       );
     }
 
+    const signatureType = input.type ?? SignatureType.TYPED;
+    const imageKey =
+      signatureType === SignatureType.DRAWN
+        ? await this.storeDrawnSignature(
+            input.signatureData,
+            signer.request.organizationId,
+            signer.requestId,
+          )
+        : null;
+    const consentVersion = (input.consentVersion ?? 'esign-v1').slice(0, 32);
+    const consentedAt = new Date();
+
     let signature: {
       id: string;
       type: SignatureType;
@@ -488,7 +640,8 @@ export class SignaturesService {
           requestId: signer.requestId,
           documentId: signer.request.documentId,
           signerId: signer.id,
-          type: input.type ?? SignatureType.TYPED,
+          type: signatureType,
+          imageKey,
           certificateId: certificateEvidence?.certificateId ?? null,
           certificateSerial: input.certificateSerial ?? certificateEvidence?.serialNumber ?? null,
           signedHash: finalHash,
@@ -521,6 +674,8 @@ export class SignaturesService {
         status: SignerStatus.SIGNED,
         signedAt: new Date(),
         authMethod: certificateEvidence ? 'certificate' : signer.authMethod,
+        consentedAt,
+        consentVersion,
       },
     });
     await this.recordEvent(signer.requestId, SignatureEventType.SIGNED, signer.id, {
@@ -528,6 +683,8 @@ export class SignaturesService {
       signatureId: signature.id,
       type: signature.type,
       ...(fieldValues.length ? { fieldsCaptured: fieldValues.length } : {}),
+      consent: true,
+      consentVersion,
       certificateSerial: signature.certificateSerial,
       certificateId: signature.certificateId,
       identityAssurance: certificateEvidence?.identityAssurance,
@@ -537,17 +694,36 @@ export class SignaturesService {
     });
 
     await this.advanceWorkflow(signer.requestId, signer.request.mode);
+    const finalRequest = await this.prisma.signingRequest.findUnique({
+      where: { id: signer.requestId },
+      select: { status: true, sealedPdfKey: true },
+    });
+    const completed = finalRequest?.status === DocumentStatus.COMPLETED;
+    let signedCopyUrl: string | null = null;
+    if (completed && finalRequest?.sealedPdfKey) {
+      try {
+        signedCopyUrl = await this.minio.getPresignedUrl(finalRequest.sealedPdfKey, 3600);
+      } catch (error) {
+        this.logger.warn(
+          `could not presign the sealed copy for request ${signer.requestId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
     return {
       success: true,
       signatureId: signature.id,
       identityAssurance: certificateEvidence?.identityAssurance,
+      completed,
+      signedCopyUrl,
     };
   }
 
   async decline(token: string, reason?: string, ctx?: ClientContext) {
     const signer = await this.prisma.signer.findUnique({
       where: { token },
-      include: { request: true },
+      include: { request: true, check: true },
     });
     if (!signer) throw new NotFoundException('Signing session not found');
     if (!['AWAITING_SIGNATURE', 'IN_PROGRESS'].includes(signer.request.status)) {
@@ -559,6 +735,9 @@ export class SignaturesService {
     }
     if (signer.role === SignerRole.CC)
       throw new BadRequestException('Carbon-copy recipients cannot decline');
+    if (!isVerificationComplete(signer.check)) {
+      throw new ForbiddenException('Verify your identity before responding to this document');
+    }
     if (signer.status === SignerStatus.SIGNED) throw new ConflictException('Already signed');
     if (signer.status === SignerStatus.DECLINED)
       throw new ConflictException('Signing session was declined');
@@ -592,6 +771,204 @@ export class SignaturesService {
     return { success: true };
   }
 
+  // ------------------------------------------- signer identity checks ----
+
+  /**
+   * Emails a fresh one-time code to the signer, when the sender asked for an
+   * email identity check. Rate limited to one code a minute; the code itself
+   * is never returned by the API.
+   */
+  async requestEmailCode(token: string) {
+    const signer = await this.activeSignerForVerification(token);
+    const check = signer.check;
+    if (!check?.requireEmailCode) {
+      throw new BadRequestException('Email verification is not required for this signer');
+    }
+    const now = new Date();
+    const wait = emailCodeResendSeconds(check.emailCodeSentAt, now);
+    if (wait > 0) {
+      throw new HttpException(
+        `Wait ${wait} second(s) before requesting another code`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const code = generateEmailCode();
+    const expiresAt = new Date(now.getTime() + EMAIL_CODE_TTL_MS);
+    const codeHash = hashEmailCode(code, this.verificationSecret());
+    await this.prisma.signerCheck.update({
+      where: { signerId: signer.id },
+      data: {
+        emailCodeHash: codeHash,
+        emailCodeExpiresAt: expiresAt,
+        emailCodeSentAt: now,
+        emailCodeAttempts: 0,
+      },
+    });
+
+    const documentTitle = signer.request.title ?? signer.request.document.title;
+    let sent = false;
+    try {
+      sent = await this.mailer.sendSignerCodeMail({
+        signerName: signer.name,
+        signerEmail: signer.email,
+        documentTitle,
+        code,
+        expiresInMinutes: Math.round(EMAIL_CODE_TTL_MS / 60_000),
+        organizationId: signer.request.organizationId,
+      });
+    } catch (error) {
+      // The mail did not go out: clear the send marker so the signer can retry
+      // at once instead of waiting out the resend window for a code they never
+      // received.
+      await this.prisma.signerCheck.update({
+        where: { signerId: signer.id },
+        data: { emailCodeSentAt: null, emailCodeHash: null, emailCodeExpiresAt: null },
+      });
+      throw error;
+    }
+    if (!sent && process.env.NODE_ENV !== 'production') {
+      // Local development without SMTP: surface the code in the API log so the
+      // flow can be exercised, as SignuDoc writes mail to a local outbox.
+      this.logger.warn(
+        `[dev] SMTP not configured — verification code for ${signer.email}: ${code}`,
+      );
+    }
+
+    return {
+      sent: true,
+      expiresAt,
+      expiresInMinutes: Math.round(EMAIL_CODE_TTL_MS / 60_000),
+      resendAfterSeconds: EMAIL_CODE_RESEND_SECONDS,
+    };
+  }
+
+  /** Checks the emailed one-time code and records the verification event. */
+  async verifyEmailCode(token: string, code: string | undefined, ctx: ClientContext = {}) {
+    const signer = await this.activeSignerForVerification(token);
+    const check = signer.check;
+    if (!check?.requireEmailCode) {
+      throw new BadRequestException('Email verification is not required for this signer');
+    }
+    if (!check.emailCodeHash || !check.emailCodeExpiresAt) {
+      throw new BadRequestException('Request a verification code first');
+    }
+    if (check.emailCodeExpiresAt.getTime() < Date.now()) {
+      throw new BadRequestException('That code has expired — request a new one');
+    }
+    if (check.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+      throw new HttpException(
+        'Too many incorrect attempts — request a new code',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const normalized = normalizeCode(String(code ?? ''));
+    if (
+      !/^\d{6}$/.test(normalized) ||
+      !checkEmailCode(normalized, check.emailCodeHash, this.verificationSecret())
+    ) {
+      await this.prisma.signerCheck.update({
+        where: { signerId: signer.id },
+        data: { emailCodeAttempts: { increment: 1 } },
+      });
+      throw new BadRequestException('That code is not correct');
+    }
+
+    const verifiedMethod = addSatisfiedMethod(check.verifiedMethod, 'email_code');
+    await this.prisma.signerCheck.update({
+      where: { signerId: signer.id },
+      data: {
+        verifiedAt: new Date(),
+        verifiedMethod,
+        emailCodeHash: null,
+        emailCodeAttempts: 0,
+      },
+    });
+    await this.recordEvent(signer.requestId, SignatureEventType.VERIFIED, signer.id, {
+      method: 'email_code',
+      ...ctx,
+    });
+    return { success: true, verified: true, methods: satisfiedMethods(verifiedMethod) };
+  }
+
+  /** Checks the access code the sender handed over and records the event. */
+  async verifyAccessCode(token: string, code: string | undefined, ctx: ClientContext = {}) {
+    const signer = await this.activeSignerForVerification(token);
+    const check = signer.check;
+    if (!check?.accessCodeHash) {
+      throw new BadRequestException('An access code is not required for this signer');
+    }
+    const now = new Date();
+    if (check.accessCodeLockedUntil && check.accessCodeLockedUntil > now) {
+      throw new HttpException(
+        'Too many incorrect attempts — try again later',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const supplied = normalizeCode(String(code ?? ''));
+    if (!supplied || !checkAccessCode(supplied, check.accessCodeHash)) {
+      const attempts = check.accessCodeAttempts + 1;
+      const locked = attempts >= ACCESS_CODE_MAX_ATTEMPTS;
+      await this.prisma.signerCheck.update({
+        where: { signerId: signer.id },
+        data: {
+          accessCodeAttempts: locked ? 0 : attempts,
+          accessCodeLockedUntil: locked ? new Date(now.getTime() + ACCESS_CODE_LOCK_MS) : null,
+        },
+      });
+      throw new BadRequestException(
+        locked
+          ? 'Too many incorrect attempts — try again in 15 minutes'
+          : 'That access code is not correct',
+      );
+    }
+
+    const verifiedMethod = addSatisfiedMethod(check.verifiedMethod, 'access_code');
+    await this.prisma.signerCheck.update({
+      where: { signerId: signer.id },
+      data: {
+        verifiedAt: now,
+        verifiedMethod,
+        accessCodeAttempts: 0,
+        accessCodeLockedUntil: null,
+      },
+    });
+    await this.recordEvent(signer.requestId, SignatureEventType.VERIFIED, signer.id, {
+      method: 'access_code',
+      ...ctx,
+    });
+    return { success: true, verified: true, methods: satisfiedMethods(verifiedMethod) };
+  }
+
+  /** A signer whose link is active and can still be verified. */
+  private async activeSignerForVerification(token: string) {
+    const signer = await this.prisma.signer.findUnique({
+      where: { token },
+      include: {
+        request: {
+          include: { document: { select: { title: true } } },
+        },
+        check: true,
+      },
+    });
+    if (!signer) throw new NotFoundException('Signing session not found');
+    if (!['AWAITING_SIGNATURE', 'IN_PROGRESS'].includes(signer.request.status)) {
+      throw new ConflictException('This signing request is no longer active');
+    }
+    if (signer.request.deadline && signer.request.deadline < new Date()) {
+      await this.markRequestExpired(signer.requestId);
+      throw new ConflictException('This signing request has expired');
+    }
+    if (signer.role === SignerRole.CC) {
+      throw new BadRequestException('Carbon-copy recipients cannot verify a signing session');
+    }
+    if (signer.status === SignerStatus.SIGNED) throw new ConflictException('Already signed');
+    if (signer.status === SignerStatus.DECLINED) {
+      throw new ConflictException('Signing session was declined');
+    }
+    return signer;
+  }
+
   /** Signer-scoped event history (used by the signer UI + evidence display). */
   async publicEvents(token: string) {
     const signer = await this.prisma.signer.findUnique({
@@ -616,6 +993,294 @@ export class SignaturesService {
     };
   }
 
+  // ------------------------------------------------- sender controls ------
+
+  /**
+   * Corrects a signer's email or name after the request went out. A changed
+   * email rotates the signing token (the old link stops working), puts the
+   * signer back to INVITED, sends a fresh invitation and resets any passed
+   * identity check so the new mailbox must verify again. The change itself is
+   * written to the audit trail.
+   */
+  async correctSigner(
+    user: AuthenticatedUser,
+    requestId: string,
+    signerId: string,
+    input: { email?: string; name?: string },
+  ) {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    const request = await this.prisma.signingRequest.findFirst({
+      where: { id: requestId, organizationId: orgId },
+      include: { signers: { include: { check: true } } },
+    });
+    if (!request) throw new NotFoundException('Signing request not found');
+    if (
+      request.status !== DocumentStatus.AWAITING_SIGNATURE &&
+      request.status !== DocumentStatus.IN_PROGRESS
+    ) {
+      throw new ConflictException('Only an active request can be corrected');
+    }
+    const signer = request.signers.find((candidate) => candidate.id === signerId);
+    if (!signer) throw new NotFoundException('Signer not found on this request');
+    if (signer.status === SignerStatus.SIGNED) {
+      throw new ConflictException('That signer has already signed');
+    }
+    if (signer.status === SignerStatus.DECLINED) {
+      throw new ConflictException('That signer declined this request');
+    }
+
+    const nextEmail = input.email !== undefined ? input.email.toLowerCase().trim() : signer.email;
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      throw new BadRequestException('Enter a valid email address');
+    }
+    const nextName = input.name !== undefined ? input.name.trim() || null : signer.name;
+    if (nextEmail === signer.email && nextName === signer.name) {
+      return { success: true, changed: false };
+    }
+    if (
+      nextEmail !== signer.email &&
+      request.signers.some(
+        (candidate) => candidate.id !== signer.id && candidate.email.toLowerCase() === nextEmail,
+      )
+    ) {
+      throw new BadRequestException('Another signer on this request already uses that email');
+    }
+
+    const emailChanged = nextEmail !== signer.email;
+    let nextStatus = signer.status;
+    if (emailChanged) {
+      const earlierUnsigned = request.signers.some(
+        (candidate) =>
+          candidate.id !== signer.id &&
+          candidate.role !== SignerRole.CC &&
+          candidate.orderIndex < signer.orderIndex &&
+          candidate.status !== SignerStatus.SIGNED,
+      );
+      nextStatus =
+        request.mode === SigningMode.SEQUENTIAL && earlierUnsigned
+          ? SignerStatus.PENDING
+          : SignerStatus.INVITED;
+    }
+
+    const updatedSigner = await this.prisma.signer.update({
+      where: { id: signer.id },
+      data: {
+        email: nextEmail,
+        name: nextName,
+        ...(emailChanged
+          ? {
+              token: this.generateToken(),
+              status: nextStatus,
+              viewedAt: null,
+            }
+          : {}),
+      },
+    });
+    if (emailChanged && signer.check) {
+      await this.prisma.signerCheck.update({
+        where: { signerId: signer.id },
+        data: {
+          verifiedAt: null,
+          verifiedMethod: null,
+          emailCodeHash: null,
+          emailCodeExpiresAt: null,
+          emailCodeAttempts: 0,
+          emailCodeSentAt: null,
+        },
+      });
+    }
+    const notified = emailChanged && nextStatus === SignerStatus.INVITED;
+    if (notified) await this.enqueueInvites(requestId, [signer.id]);
+    await this.recordEvent(requestId, SignatureEventType.SIGNER_CORRECTED, signer.id, {
+      signerId: signer.id,
+      previousEmail: signer.email,
+      email: nextEmail,
+      previousName: signer.name,
+      name: nextName,
+      notified,
+      correctedBy: user.email,
+    });
+
+    return {
+      success: true,
+      changed: true,
+      signer: {
+        id: updatedSigner.id,
+        email: updatedSigner.email,
+        name: updatedSigner.name,
+        role: updatedSigner.role,
+        status: updatedSigner.status,
+        orderIndex: updatedSigner.orderIndex,
+      },
+    };
+  }
+
+  /**
+   * Copies an existing request into a fresh one on the same document: same
+   * signers, order, mode, message and field placements, with new signing links
+   * and every field value cleared. Identity check settings are copied (the
+   * access code hash travels, so the same code keeps working). Invitations go
+   * out unless `sendInvites` is false.
+   */
+  async copyRequest(
+    user: AuthenticatedUser,
+    requestId: string,
+    options: { sendInvites?: boolean; deadline?: Date } = {},
+  ) {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    const source = await this.prisma.signingRequest.findFirst({
+      where: { id: requestId, organizationId: orgId },
+      include: {
+        document: { select: { id: true, title: true } },
+        signers: { orderBy: { orderIndex: 'asc' }, include: { check: true } },
+        fields: { orderBy: [{ pageNumber: 'asc' }, { createdAt: 'asc' }] },
+      },
+    });
+    if (!source) throw new NotFoundException('Signing request not found');
+    if (source.signers.length === 0) {
+      throw new BadRequestException('The request has no signers to copy');
+    }
+
+    const created = await this.prisma.signingRequest.create({
+      data: {
+        organizationId: orgId,
+        documentId: source.documentId,
+        title: source.title ?? source.document.title,
+        message: source.message,
+        deadline: options.deadline ?? null,
+        mode: source.mode,
+        status: DocumentStatus.AWAITING_SIGNATURE,
+        createdById: user.id,
+        signers: {
+          create: source.signers.map((signer, index) => ({
+            email: signer.email,
+            name: signer.name,
+            role: signer.role,
+            orderIndex: signer.orderIndex,
+            status:
+              source.mode === SigningMode.SEQUENTIAL && index > 0
+                ? SignerStatus.PENDING
+                : SignerStatus.INVITED,
+            token: this.generateToken(),
+            check: signer.check
+              ? {
+                  create: {
+                    accessCodeHash: signer.check.accessCodeHash,
+                    requireEmailCode: signer.check.requireEmailCode,
+                  },
+                }
+              : undefined,
+          })),
+        },
+      },
+      include: { signers: { orderBy: { orderIndex: 'asc' } } },
+    });
+
+    const newSignerByOrder = new Map(created.signers.map((s) => [s.orderIndex, s.id]));
+    const oldOrderBySigner = new Map(source.signers.map((s) => [s.id, s.orderIndex]));
+    if (source.fields.length > 0) {
+      await this.prisma.requestField.createMany({
+        data: source.fields.map((field) => ({
+          requestId: created.id,
+          signerId: field.signerId
+            ? (newSignerByOrder.get(oldOrderBySigner.get(field.signerId) ?? 0) ?? null)
+            : null,
+          type: field.type,
+          name: field.name,
+          key: field.key,
+          isRequired: field.isRequired,
+          pageNumber: field.pageNumber,
+          x: field.x,
+          y: field.y,
+          width: field.width,
+          height: field.height,
+          options: field.options ?? undefined,
+        })),
+      });
+    }
+
+    await this.prisma.document.update({
+      where: { id: source.documentId },
+      data: { status: DocumentStatus.AWAITING_SIGNATURE },
+    });
+    await this.recordEvent(created.id, SignatureEventType.CREATED, null, {
+      createdBy: user.email,
+      copiedFrom: source.id,
+      ...(source.fields.length ? { fieldsPlaced: source.fields.length } : {}),
+    });
+
+    const invitedSigners = created.signers.filter((s) => s.status === SignerStatus.INVITED);
+    if (options.sendInvites !== false) {
+      await this.enqueueInvites(
+        created.id,
+        invitedSigners.map((s) => s.id),
+      );
+      await this.emitWebhookForRequest('request.sent', created.id, {
+        signerIds: invitedSigners.map((s) => s.id),
+      });
+    }
+
+    return this.prisma.signingRequest.findUniqueOrThrow({
+      where: { id: created.id },
+      include: { signers: { orderBy: { orderIndex: 'asc' } }, document: true },
+    });
+  }
+
+  /** Seals (or re-seals) a completed request's signed copy and certificate. */
+  async finalize(user: AuthenticatedUser, id: string) {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    const request = await this.prisma.signingRequest.findFirst({
+      where: { id, organizationId: orgId },
+      select: { id: true, status: true },
+    });
+    if (!request) throw new NotFoundException('Signing request not found');
+    if (request.status !== DocumentStatus.COMPLETED) {
+      throw new ConflictException('Only a completed request can be sealed');
+    }
+    const result = await this.seals.finalizeRequest(id);
+    return { success: true, ...result };
+  }
+
+  /** Presigned download for the sealed signed copy or the audit certificate. */
+  async downloadArtifact(user: AuthenticatedUser, id: string, artifact: 'signed' | 'certificate') {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    const request = await this.prisma.signingRequest.findFirst({
+      where: { id, organizationId: orgId },
+      select: {
+        id: true,
+        title: true,
+        sealedPdfKey: true,
+        sealedPdfSha256: true,
+        certificatePdfKey: true,
+        evidenceSha256: true,
+        document: { select: { title: true, fileName: true } },
+      },
+    });
+    if (!request) throw new NotFoundException('Signing request not found');
+    const key = artifact === 'certificate' ? request.certificatePdfKey : request.sealedPdfKey;
+    if (!key) {
+      throw new NotFoundException(
+        artifact === 'certificate'
+          ? 'The audit certificate is not available for this request'
+          : 'The sealed signed copy is not available for this request',
+      );
+    }
+    const base =
+      (request.title ?? request.document.title)
+        .replace(/[^\w.-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'document';
+    return {
+      url: await this.minio.getPresignedUrl(key, 300),
+      sha256: artifact === 'certificate' ? request.evidenceSha256 : request.sealedPdfSha256,
+      fileName: `${base}-${artifact === 'certificate' ? 'certificate' : 'signed'}.pdf`,
+    };
+  }
+
   // ------------------------------------------------------------ control ----
   async cancel(user: AuthenticatedUser, id: string, reason?: string) {
     const orgId = user.org?.id!;
@@ -634,9 +1299,10 @@ export class SignaturesService {
       where: { id: request.documentId },
       data: { status: DocumentStatus.CANCELLED }, // us-english-ignore: wire status value
     });
-    await this.recordEvent(id, SignatureEventType.CANCELLED, null, { // us-english-ignore: wire status value
+    const canceledType = SignatureEventType.CANCELLED; // us-english-ignore: wire status value
+    await this.recordEvent(id, canceledType, null, {
       reason,
-      cancelledBy: user.email,
+      cancelledBy: user.email, // us-english-ignore: wire status value
     });
     return { success: true };
   }
@@ -789,7 +1455,19 @@ export class SignaturesService {
       where: { id, organizationId: orgId },
       include: {
         document: { select: { id: true, title: true, fileName: true, checksumSha256: true } },
-        signers: { include: { signatures: true } },
+        signers: {
+          include: {
+            signatures: true,
+            check: {
+              select: {
+                accessCodeHash: true,
+                requireEmailCode: true,
+                verifiedAt: true,
+                verifiedMethod: true,
+              },
+            },
+          },
+        },
         events: { orderBy: { createdAt: 'asc' } },
         signatures: true,
         fields: { orderBy: [{ pageNumber: 'asc' }, { createdAt: 'asc' }] },
@@ -805,6 +1483,19 @@ export class SignaturesService {
       document: request.document,
       mode: request.mode,
       status: request.status,
+      // Tamper evidence: the chain check over this request's events, and what
+      // sealed artifacts exist for the completed request.
+      auditIntegrity: this.auditIntegrity(request.events),
+      artifacts: request.completedAt
+        ? {
+            ready: Boolean(request.sealedPdfSha256 || request.evidenceSha256),
+            sealedPdfSha256: request.sealedPdfSha256 ?? null,
+            evidenceSha256: request.evidenceSha256 ?? null,
+            finalizedAt: request.finalizedAt ?? null,
+            signedCopy: request.sealedPdfKey ? 'sealed' : 'not available',
+            certificate: request.certificatePdfKey ? 'sealed' : 'not available',
+          }
+        : null,
       // The header fields the retired platform's "Certificate of Completion"
       // drew, so a verifier comparing the two is not missing one: the request's
       // own timestamps, who originated it, the signer count, and the
@@ -833,6 +1524,20 @@ export class SignaturesService {
           viewedAt: s.viewedAt,
           signedAt: s.signedAt,
           authMethod: s.authMethod,
+          consentedAt: s.consentedAt ?? null,
+          consentVersion: s.consentVersion ?? null,
+          verification: {
+            required: requiredSignerChecks(
+              s.check
+                ? {
+                    accessCodeHash: s.check.accessCodeHash,
+                    requireEmailCode: s.check.requireEmailCode,
+                  }
+                : null,
+            ),
+            satisfied: satisfiedMethods(s.check?.verifiedMethod),
+            verifiedAt: s.check?.verifiedAt ?? null,
+          },
           // The placed fields this signer filled, with their values — the half of
           // the evidence that a template-based envelope adds beyond the signature
           // itself, and which used to be dropped on the floor entirely.
@@ -851,6 +1556,7 @@ export class SignaturesService {
           signatures: s.signatures.map((sig) => ({
             id: sig.id,
             type: sig.type,
+            imageKey: sig.imageKey ?? null,
             certificateId: sig.certificateId,
             certificateSerial: sig.certificateSerial,
             signedHash: sig.signedHash,
@@ -870,6 +1576,9 @@ export class SignaturesService {
         metadata: e.metadata,
         ipAddress: e.ipAddress,
         userAgent: e.userAgent,
+        sequence: e.sequence ?? null,
+        prevHash: e.prevHash ?? null,
+        rowHash: e.rowHash ?? null,
       })),
       statement: this.buildComplianceStatement(request.events),
     };
@@ -1273,6 +1982,18 @@ export class SignaturesService {
       });
       await this.recordEvent(requestId, SignatureEventType.SIGNED, null, { completed: true });
       await this.enqueueCompletionMail(requestId);
+      // Seal the signed copy and the audit certificate. A failure here must not
+      // undo or hide a signature that was already collected: it is logged and
+      // the sender can retry from the document page.
+      try {
+        await this.seals.finalizeRequest(requestId);
+      } catch (error) {
+        this.logger.warn(
+          `could not seal completed request ${requestId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
       return;
     }
 
@@ -1299,28 +2020,157 @@ export class SignaturesService {
     await this.recordEvent(requestId, SignatureEventType.EXPIRED, null, {});
   }
 
+  /**
+   * Appends one event to the request's tamper-evident chain.
+   *
+   * The advisory lock serializes writers of the same request's chain until the
+   * surrounding transaction ends, so two events cannot take the same place in
+   * the chain and a rollback cannot delete the head while another event is
+   * chaining to it.
+   */
   private async recordEvent(
     requestId: string,
     type: SignatureEventType,
     signerId: string | null,
     metadata: Record<string, unknown>,
   ): Promise<void> {
-    await this.prisma.signatureEvent.create({
-      data: {
+    const id = randomUUID();
+    const createdAt = new Date();
+    const ipAddress = typeof metadata.ipAddress === 'string' ? metadata.ipAddress : null;
+    const userAgent =
+      typeof metadata.userAgent === 'string' ? metadata.userAgent.slice(0, 500) : null;
+    const storedMetadata = normalizeMetadataForChain(metadata) as Prisma.InputJsonValue;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestId}, 7))`;
+      const previous = await tx.signatureEvent.findFirst({
+        where: { requestId, sequence: { not: null } },
+        orderBy: { sequence: 'desc' },
+        select: { sequence: true, rowHash: true },
+      });
+      const sequence = (previous?.sequence ?? 0) + 1;
+      const previousHash = previous?.rowHash ?? null;
+      const rowHash = computeEventRowHash(previousHash, {
+        id,
         requestId,
         signerId,
         type,
-        metadata: metadata as object,
-        ipAddress: typeof metadata.ipAddress === 'string' ? metadata.ipAddress : undefined,
-        userAgent:
-          typeof metadata.userAgent === 'string' ? metadata.userAgent?.slice(0, 500) : undefined,
-      },
+        metadata: storedMetadata,
+        ipAddress,
+        userAgent,
+        createdAt: createdAt.toISOString(),
+        sequence,
+      });
+      await tx.signatureEvent.create({
+        data: {
+          id,
+          requestId,
+          signerId,
+          type,
+          metadata: storedMetadata,
+          ipAddress: ipAddress ?? undefined,
+          userAgent: userAgent ?? undefined,
+          createdAt,
+          sequence,
+          prevHash: previousHash,
+          rowHash,
+        },
+      });
     });
 
     // Webhooks are emitted here rather than at each call site so the two event
     // histories cannot drift: every audited event is also the webhook trigger.
     const event = webhookEventFor(type, metadata);
     if (event) await this.emitWebhookForRequest(event, requestId, { signerId, ...metadata });
+  }
+
+  /**
+   * Recomputes the chain over this request's chained events. Unchained legacy
+   * events (written before the chain existed) are counted, not failed.
+   */
+  private auditIntegrity(
+    events: Array<{
+      id: string;
+      requestId: string;
+      signerId: string | null;
+      type: string;
+      metadata: Prisma.JsonValue | null;
+      ipAddress: string | null;
+      userAgent: string | null;
+      createdAt: Date;
+      sequence: number | null;
+      prevHash: string | null;
+      rowHash: string | null;
+    }>,
+  ) {
+    const chained = events
+      .filter((event) => event.sequence !== null && event.rowHash !== null)
+      .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0));
+    const rows: AuditChainRow[] = chained.map((event) => ({
+      id: event.id,
+      requestId: event.requestId,
+      signerId: event.signerId,
+      type: event.type,
+      metadata: event.metadata ?? null,
+      ipAddress: event.ipAddress ?? null,
+      userAgent: event.userAgent ?? null,
+      createdAt: event.createdAt.toISOString(),
+      sequence: event.sequence as number,
+      prevHash: event.prevHash ?? null,
+      rowHash: event.rowHash,
+    }));
+    const chain = verifyEventChain(rows);
+    const legacyEvents = events.length - chained.length;
+    if (!chain.ok) {
+      return {
+        algorithm: 'SHA-256',
+        ok: false as const,
+        chainedEvents: chain.chainedEvents,
+        legacyEvents,
+        brokenAtSequence: chain.brokenAtSequence,
+      };
+    }
+    return {
+      algorithm: 'SHA-256',
+      ok: true as const,
+      chainedEvents: chain.chainedEvents,
+      legacyEvents,
+      headHash: chain.headHash,
+      fingerprint: auditFingerprint(
+        rows.map(({ prevHash: _prev, rowHash: _row, ...fields }) => fields),
+      ),
+    };
+  }
+
+  private verificationSecret(): string {
+    const secret = this.config.get<string>('auth.jwtAccessSecret') ?? '';
+    if (!secret) {
+      throw new Error('JWT_ACCESS_SECRET is required for signer email codes');
+    }
+    return secret;
+  }
+
+  /** Stores a drawn signature PNG in object storage and returns its key. */
+  private async storeDrawnSignature(
+    signatureData: string | undefined,
+    organizationId: string,
+    requestId: string,
+  ): Promise<string> {
+    const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(signatureData ?? '');
+    if (!match) {
+      throw new BadRequestException('A drawn signature must be a PNG data URL');
+    }
+    const bytes = Buffer.from(match[1], 'base64');
+    if (bytes.length === 0 || bytes.length > 512 * 1024) {
+      throw new BadRequestException('The drawn signature must be 512 KB or less');
+    }
+    const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    if (!bytes.subarray(0, 8).equals(pngMagic)) {
+      throw new BadRequestException('The drawn signature is not a valid PNG image');
+    }
+    const imageKey = `${organizationId}/signatures/${requestId}/${randomUUID()}.png`;
+    await this.minio.put(imageKey, bytes, 'image/png', sha256Hex(bytes));
+    return imageKey;
   }
 
   /**

@@ -156,6 +156,58 @@ assurance model (0–100 score from certificate validity, identity match,
 account verification, MFA, revocation checking, and DV/OV/EV validation) is
 documented in `identity-assurance.ts` and surfaced in evidence reports.
 
+### 4.2 Signer checks, tamper-evident trail and sealing
+
+**Hash-chained audit trail.** Every `SignatureEvent` row gets a per-request
+`sequence`, the `prevHash` of the row before it, and a `rowHash` computed as
+SHA-256 over the previous hash and a canonical JSON form of the row (`id`,
+`requestId`, `signerId`, `type`, `metadata`, `ipAddress`, `userAgent`,
+`createdAt` in ISO form, `sequence`). Writes take a transaction-scoped advisory
+lock on the request (`pg_advisory_xact_lock`), so concurrent signers cannot
+fork the chain. Rows written before the chain existed keep `sequence = NULL`
+and are reported as `legacyEvents` rather than failing verification.
+`verifyEventChain` recomputes the chain; `getRequest`, `evidenceReport` and the
+public verify endpoint all report `auditIntegrity` (intact or the first broken
+sequence) and an `auditFingerprint` over the chain.
+
+**Signer identity checks.** `SignerCheck` holds an optional access code
+(scrypt hash with salt, 5 attempts then a 15-minute lock), an optional emailed
+6-digit one-time code (HMAC-SHA256 under `JWT_ACCESS_SECRET`, 10-minute life,
+5 attempts, one send per minute), and the satisfied methods. While a required
+check is not satisfied, `publicSession` returns a gated session with no
+download link, no placed fields and `allowsSigning: false`, and `sign` /
+`decline` refuse the request. A passed check records a `VERIFIED` event.
+
+**Sealing.** When signing completes a request, `advanceWorkflow` calls
+`DocumentSealService.finalizeRequest` after the status update; a sealing
+failure is logged and never blocks the signature, and
+`POST /signatures/requests/{id}/finalize` retries it. The service builds the
+evidence (summary, signers, consent, checks, fields, chained audit trail,
+constraint fingerprint), creates or reuses the organization's self-signed seal
+identity (stored in `SigningCertificate` with its private key encrypted under
+`CRYPTO_MASTER_KEY`), appends certificate pages to the PDF, seals the PDF and
+the standalone audit certificate with CMS/PAdES (`pdf-seal.ts`, optionally
+RFC 3161 timestamped when `SEAL_TIMESTAMP_URL` is set), stores both in MinIO
+under `{orgId}/signed/{requestId}/`, and records `sealedPdfKey`,
+`sealedPdfSha256`, `certificatePdfKey`, `evidenceSha256` and `finalizedAt` on
+the request. `GET /signatures/requests/{id}/download?artifact=signed|certificate`
+returns short-lived presigned links.
+
+**Public verification.** `POST /verify` looks up a request by
+`sealedPdfSha256` or `evidenceSha256` and returns only the file kind, request
+title/status/completion time, original document hash, signer count and chain
+result; no emails, user IDs or organization details. A file changed after
+sealing hashes differently and does not match.
+
+**Sender controls.** `PATCH /signatures/requests/{id}/signers/{signerId}`
+corrects a name or email on an active request: a changed email rotates the
+signing token, resets passed checks, sends a fresh invitation and records a
+`SIGNER_CORRECTED` event. `POST /signatures/requests/{id}/copy` clones the
+signers, order, mode, message, field placements and check settings into a fresh
+request with cleared field values and new tokens.
+`POST /templates/from-request/{requestId}` saves the placements and signer
+order as a reusable template.
+
 ## 5. Storage model
 
 - **PostgreSQL** — relational state (Prisma, schema in

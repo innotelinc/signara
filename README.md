@@ -32,7 +32,7 @@ PostgreSQL, Redis, MinIO, and Meilisearch**.
 | -------------------------------------------- | --------------------------------------------------------------------- |
 | Proprietary lock-in and per-envelope pricing | Open source, self-hosted, unlimited envelopes                         |
 | Documents stored on someone else's servers   | Your MinIO/S3 storage, your encryption keys                           |
-| Opaque audit trails                          | Full signing history, IP/timestamp evidence reports                   |
+| Opaque audit trails                          | Hash-chained audit trail, sealed copies, public hash verification     |
 | Identity you don't control                   | Authentik as the native IdP — OIDC, OAuth2, SAML, SCIM, MFA, RBAC     |
 | Single-tenant SaaS limitations               | Organizations → Workspaces → Teams with delegated admin               |
 | No automation                                | Templates, sequential/parallel routing, approval workflows, API-first |
@@ -45,6 +45,19 @@ PostgreSQL, Redis, MinIO, and Meilisearch**.
 - **Templates** — reusable fields, variable replacement, dynamic data injection.
 - **Identity verification** — email verification, MFA, Authentik identity validation,
   certificate-based signing, optional KYC integrations.
+- **Tamper-evident audit trail** — every event is SHA-256 hash-chained to the one before it.
+  Evidence reports and request details recompute the chain and flag the first changed event.
+- **Signer identity checks** — require an access code the sender hands over separately
+  (scrypt-hashed), an emailed 6-digit one-time code (HMAC-checked), or both before a signer can
+  open the document.
+- **Sealed copies and public verification** — a completed request is sealed as a PAdES-signed
+  PDF copy beside a standalone, sealed audit certificate, using a self-signed per-organization
+  seal certificate. Anyone can check a file by its SHA-256 hash at `/verify`.
+- **Signing experience** — type or draw a signature, confirm ESIGN/UETA consent (recorded on the
+  signer), and decline with a reason.
+- **Sender controls** — correct a signer's email or name after sending (old link stops working,
+  fresh invite), copy a request into a new one, save a request as a template, download the sealed
+  copy or certificate, and re-seal.
 - **Audit trails** — complete signing history, IP tracking, timestamp validation, signature
   evidence reports.
 - **Notifications** — email/SMS, reminder schedules, escalation workflows.
@@ -194,7 +207,7 @@ for the responsible-disclosure policy.
 
 ---
 
-*Signara — Secure Every Signature. © 2026*
+_Signara — Secure Every Signature. © 2026_
 
 ## 🏛️ Platform stack
 

@@ -26,6 +26,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { ApiKeysModule } from './modules/api-keys/api-keys.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 import { JobsModule } from './modules/jobs/jobs.module';
+import { VerifyModule } from './modules/verify/verify.module';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { JobsModule } from './modules/jobs/jobs.module';
     ApiKeysModule,
     WebhooksModule,
     JobsModule,
+    VerifyModule,
   ],
   providers: [
     // Guard order: JWT (authn) -> Tenant (isolation) -> Permissions (RBAC)

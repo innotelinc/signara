@@ -110,7 +110,10 @@ export class SigningProcessor extends WorkerHost {
 
     const signer = await this.prisma.signer.findUnique({
       where: { id: signerId },
-      include: { request: { include: { document: true } } },
+      include: {
+        request: { include: { document: true } },
+        check: { select: { accessCodeHash: true, requireEmailCode: true } },
+      },
     });
     if (!signer) {
       this.logger.warn(`Signer ${signerId} not found; skipping job`);
@@ -138,6 +141,8 @@ export class SigningProcessor extends WorkerHost {
       message: signer.request.message,
       signUrl,
       organizationId: signer.request.organizationId,
+      accessCodeRequired: Boolean(signer.check?.accessCodeHash),
+      emailCodeRequired: Boolean(signer.check?.requireEmailCode),
     });
 
     if (sent) {

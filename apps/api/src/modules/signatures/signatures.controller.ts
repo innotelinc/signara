@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { SigningMode, SignerRole, SignatureType } from '@prisma/client';
@@ -12,18 +12,27 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Length,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { SignaturesService } from './signatures.service';
 import { CurrentUser, Permissions, Public, TenantRequired } from '../../common/decorators';
 import { AuthenticatedUser } from '../../common/types';
+import { ACCESS_CODE_MAX_LENGTH, ACCESS_CODE_MIN_LENGTH } from './signer-verification';
 
 class SignerDto {
   @IsString() email!: string;
   @IsOptional() @IsString() name?: string;
   @IsOptional() @IsEnum(SignerRole) role?: SignerRole;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) orderIndex?: number;
+  /** A code the sender hands the signer another way before they can sign. */
+  @IsOptional()
+  @IsString()
+  @Length(ACCESS_CODE_MIN_LENGTH, ACCESS_CODE_MAX_LENGTH)
+  accessCode?: string;
+  /** Email the signer a one-time code when they open the signing link. */
+  @IsOptional() @IsBoolean() requireEmailCode?: boolean;
 }
 
 class WorkflowRuleDto {
@@ -81,12 +90,29 @@ class SignDto {
   @IsOptional() @IsString() certificateId?: string;
   /** Cryptographic signature value (base64) produced by the key holder. */
   @IsOptional() @IsString() signatureValue?: string;
+  /** ESIGN/UETA consent to use electronic records and signatures. */
+  @IsOptional() @IsBoolean() consent?: boolean;
+  @IsOptional() @IsString() consentVersion?: string;
   /** Values for the placed fields this signer must fill. */
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => FieldValueDto)
   fields?: FieldValueDto[];
+}
+
+class CorrectSignerDto {
+  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsString() name?: string;
+}
+
+class CopyRequestDto {
+  @IsOptional() @IsBoolean() sendInvites?: boolean;
+  @IsOptional() @Type(() => Date) @IsDate() deadline?: Date;
+}
+
+class VerifyCodeDto {
+  @IsString() code!: string;
 }
 
 @ApiTags('signatures')
@@ -160,6 +186,57 @@ export class SignaturesController {
     return this.signatures.evidenceReport(user, id);
   }
 
+  @Patch('requests/:id/signers/:signerId')
+  @TenantRequired()
+  @Permissions('signing.send')
+  @ApiOperation({ summary: 'Correct a signer name or email on an active request' })
+  correctSigner(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('signerId') signerId: string,
+    @Body() dto: CorrectSignerDto,
+  ) {
+    return this.signatures.correctSigner(user, id, signerId, dto);
+  }
+
+  @Post('requests/:id/copy')
+  @TenantRequired()
+  @Permissions('signing.send')
+  @ApiOperation({
+    summary: 'Copy a request into a fresh one with new signing links and cleared field values',
+  })
+  copy(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CopyRequestDto,
+  ) {
+    return this.signatures.copyRequest(user, id, dto);
+  }
+
+  @Post('requests/:id/finalize')
+  @TenantRequired()
+  @Permissions('signing.send')
+  @ApiOperation({ summary: 'Seal a completed request signed copy and audit certificate' })
+  finalize(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.signatures.finalize(user, id);
+  }
+
+  @Get('requests/:id/download')
+  @TenantRequired()
+  @Permissions('signing.read')
+  @ApiOperation({ summary: 'Download the sealed signed copy or audit certificate' })
+  download(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query('artifact') artifact?: string,
+  ) {
+    return this.signatures.downloadArtifact(
+      user,
+      id,
+      artifact === 'certificate' ? 'certificate' : 'signed',
+    );
+  }
+
   @Post('requests/:id/in-person-session')
   @TenantRequired()
   @Permissions('signing.send')
@@ -216,6 +293,27 @@ export class SignaturesController {
   @ApiOperation({ summary: 'Event history visible to the signer' })
   events(@Param('token') token: string) {
     return this.signatures.publicEvents(token);
+  }
+
+  @Public()
+  @Post('public/:token/verification/email-code')
+  @ApiOperation({ summary: 'Email a signer a one-time verification code' })
+  requestEmailCode(@Param('token') token: string) {
+    return this.signatures.requestEmailCode(token);
+  }
+
+  @Public()
+  @Post('public/:token/verification/email-code/verify')
+  @ApiOperation({ summary: 'Verify the emailed one-time code' })
+  verifyEmailCode(@Param('token') token: string, @Body() dto: VerifyCodeDto, @Req() req: Request) {
+    return this.signatures.verifyEmailCode(token, dto.code, this.ctx(req));
+  }
+
+  @Public()
+  @Post('public/:token/verification/access-code/verify')
+  @ApiOperation({ summary: 'Verify the access code a sender handed over' })
+  verifyAccessCode(@Param('token') token: string, @Body() dto: VerifyCodeDto, @Req() req: Request) {
+    return this.signatures.verifyAccessCode(token, dto.code, this.ctx(req));
   }
 
   private ctx(req: Request) {

@@ -1,4 +1,8 @@
-import type { CompletionMailContext, SigningMailContext } from './mailer.service';
+import type {
+  CompletionMailContext,
+  SignerCodeMailContext,
+  SigningMailContext,
+} from './mailer.service';
 import { Branding, PLATFORM_BRANDING } from '../branding/branding';
 
 /** Escapes user-controlled text so template injection can't break HTML. */
@@ -92,6 +96,16 @@ export function renderInviteEmail(
       `<p style="margin:8px 0 0;color:#374151;font-style:italic;">"${escapeHtml(ctx.message)}"</p>`,
     );
   }
+  if (ctx.accessCodeRequired) {
+    parts.push(
+      `<p style="margin:8px 0 0;color:#374151;">The sender requires an access code. Have the code they gave you ready to open the document.</p>`,
+    );
+  }
+  if (ctx.emailCodeRequired) {
+    parts.push(
+      `<p style="margin:8px 0 0;color:#374151;">The sender requires an email check. When you open the link, we will email you a 6-digit code to confirm it is you.</p>`,
+    );
+  }
   parts.push(button('Review & sign document', ctx.signUrl, branding));
   parts.push(
     `<p style="margin:0;font-size:13px;color:#6b7280;">This link is personal and secret — don't forward it. If you're signing in sequence, others can't sign until your turn is complete.</p>`,
@@ -170,6 +184,31 @@ export function renderCompletionEmail(
     subject,
     html,
     text: `${ctx.senderName ? `Hi ${ctx.senderName}, ` : ''}All parties have successfully signed the document ${ctx.documentTitle}. Download it: ${ctx.documentUrl}`,
+  };
+}
+
+export function renderSignerCodeEmail(
+  ctx: SignerCodeMailContext,
+  branding: Branding = PLATFORM_BRANDING,
+): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const subject = `Your verification code: ${ctx.documentTitle}`;
+  const greeting = ctx.signerName ? `Hi ${escapeHtml(ctx.signerName)},` : 'Hi,';
+  const parts: string[] = [
+    `<h2 style="margin:0 0 8px;color:#111827;font-size:18px;">Your verification code</h2>`,
+    `<p style="margin:0;">${greeting}</p>`,
+    `<p style="margin:8px 0 0;">Enter this code to open and sign <strong>${escapeHtml(ctx.documentTitle)}</strong>:</p>`,
+    `<p style="margin:20px 0;padding:14px 20px;display:inline-block;border:1px solid #d1d5db;border-radius:8px;background-color:#f9fafb;color:#111827;font-size:26px;font-weight:700;letter-spacing:6px;">${escapeHtml(ctx.code)}</p>`,
+    `<p style="margin:0;color:#374151;">The code works once and expires in ${escapeHtml(ctx.expiresInMinutes)} minutes. If you did not open the signing link, you can ignore this email.</p>`,
+  ];
+  const html = shell(parts.join('\n'), branding);
+  return {
+    subject,
+    html,
+    text: `Your verification code for ${ctx.documentTitle} is ${ctx.code}. It expires in ${ctx.expiresInMinutes} minutes.`,
   };
 }
 

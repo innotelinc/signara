@@ -3,11 +3,11 @@
 This document summarizes the REST API. **The authoritative, interactive spec is
 served by the running API**:
 
-| Environment | URL |
-| --- | --- |
-| Swagger UI | `https://api.signara.innotel.us/api/v1/docs` |
-| OpenAPI YAML | `https://api.signara.innotel.us/api/v1/openapi.yaml` |
-| Source of truth | [`openapi/openapi.yaml`](../openapi/openapi.yaml) |
+| Environment     | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| Swagger UI      | `https://api.signara.innotel.us/api/v1/docs`         |
+| OpenAPI YAML    | `https://api.signara.innotel.us/api/v1/openapi.yaml` |
+| Source of truth | [`openapi/openapi.yaml`](../openapi/openapi.yaml)    |
 
 Base path: `/api/v1`
 
@@ -38,20 +38,21 @@ GET /api/v1/auth/callback?code=&state=   → session cookies set
 
 ## Endpoint map
 
-| Area | Base path | Highlights |
-| --- | --- | --- |
-| Auth | `/auth` | login, callback, refresh, logout, me |
-| Organizations | `/organizations` | current profile, workspaces, teams |
-| Users | `/users` | me, members, invite, role changes, remove |
-| Documents | `/documents` | upload, list/search, versions, download, delete |
-| Templates | `/templates` | CRUD + fields + variables |
-| Signatures | `/signatures` | requests CRUD, cancel, remind, evidence, `self-sign`, public token signing |
-| Audit | `/audit` | query, CSV export, CSP-report ingestion |
-| Billing | `/billing` | account, plans, subscriptions, invoices, usage |
-| Notifications | `/notifications` | list, mark read |
-| API keys | `/api-keys` | create (key shown once), list, revoke |
-| Admin | `/admin` | cross-tenant org/user management, metrics |
-| System | `/health`, `/ready`, `/metrics` | liveness, readiness, Prometheus |
+| Area          | Base path                       | Highlights                                                                                                                                                     |
+| ------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth          | `/auth`                         | login, callback, refresh, logout, me                                                                                                                           |
+| Organizations | `/organizations`                | current profile, workspaces, teams                                                                                                                             |
+| Users         | `/users`                        | me, members, invite, role changes, remove                                                                                                                      |
+| Documents     | `/documents`                    | upload, list/search, versions, download, delete                                                                                                                |
+| Templates     | `/templates`                    | CRUD + fields + variables                                                                                                                                      |
+| Signatures    | `/signatures`                   | requests CRUD, cancel, remind, evidence, `self-sign`, public token signing, signer checks, sealed copy/certificate download, finalize, copy, signer correction |
+| Verify        | `/verify`                       | public SHA-256 hash lookup for sealed documents and audit certificates                                                                                         |
+| Audit         | `/audit`                        | query, CSV export, CSP-report ingestion                                                                                                                        |
+| Billing       | `/billing`                      | account, plans, subscriptions, invoices, usage                                                                                                                 |
+| Notifications | `/notifications`                | list, mark read                                                                                                                                                |
+| API keys      | `/api-keys`                     | create (key shown once), list, revoke                                                                                                                          |
+| Admin         | `/admin`                        | cross-tenant org/user management, metrics                                                                                                                      |
+| System        | `/health`, `/ready`, `/metrics` | liveness, readiness, Prometheus                                                                                                                                |
 
 ## Examples
 
@@ -77,8 +78,22 @@ curl -X POST https://api.signara.innotel.us/api/v1/signatures/requests \
 ```bash
 curl https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>
 curl -X POST https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>/sign \
-  -H "Content-Type: application/json" -d '{"type":"TYPED"}'
+  -H "Content-Type: application/json" \
+  -d '{"type":"TYPED","consent":true,"consentVersion":"esign-v1"}'
 curl https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>/events
+```
+
+Signing requests require `consent: true` (ESIGN/UETA consent). A drawn
+signature sends `type: "DRAWN"` with a PNG data URL in `signatureData`. When
+the sender set identity checks, the session returns `verification.verified:
+false` with no download link until they pass:
+
+```bash
+curl -X POST https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>/verification/email-code
+curl -X POST https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>/verification/email-code/verify \
+  -H "Content-Type: application/json" -d '{"code":"123456"}'
+curl -X POST https://api.signara.innotel.us/api/v1/signatures/public/sgn_<token>/verification/access-code/verify \
+  -H "Content-Type: application/json" -d '{"code":"<access code>"}'
 ```
 
 ### Upload a document
@@ -94,6 +109,18 @@ curl -X POST https://api.signara.innotel.us/api/v1/documents/upload \
 ```bash
 curl https://api.signara.innotel.us/api/v1/signatures/requests/<uuid>/evidence \
   -H "Authorization: Bearer $TOKEN"
+```
+
+### Download sealed copies and verify a file
+
+```bash
+curl "https://api.signara.innotel.us/api/v1/signatures/requests/<uuid>/download?artifact=signed" \
+  -H "Authorization: Bearer $TOKEN"
+curl "https://api.signara.innotel.us/api/v1/signatures/requests/<uuid>/download?artifact=certificate" \
+  -H "Authorization: Bearer $TOKEN"
+# Public: hash a sealed PDF or audit certificate and check it
+curl -X POST https://api.signara.innotel.us/api/v1/verify \
+  -H "Content-Type: application/json" -d '{"hash":"<sha256 hex>"}'
 ```
 
 ### Export the audit log
@@ -122,14 +149,14 @@ relevant).
 }
 ```
 
-| Code | Meaning |
-| --- | --- |
-| 400 | Validation / business rule violation |
-| 401 | Missing or invalid credentials |
-| 403 | Authenticated but not permitted (or no tenant) |
-| 404 | Not found (also used for foreign-tenant resources) |
-| 409 | State conflict (duplicate, already signed, etc.) |
-| 429 | Rate limit exceeded |
+| Code | Meaning                                            |
+| ---- | -------------------------------------------------- |
+| 400  | Validation / business rule violation               |
+| 401  | Missing or invalid credentials                     |
+| 403  | Authenticated but not permitted (or no tenant)     |
+| 404  | Not found (also used for foreign-tenant resources) |
+| 409  | State conflict (duplicate, already signed, etc.)   |
+| 429  | Rate limit exceeded                                |
 
 ## Versioning & compatibility
 

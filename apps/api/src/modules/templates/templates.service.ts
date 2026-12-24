@@ -63,6 +63,66 @@ export class TemplatesService {
     });
   }
 
+  /**
+   * Turns a signing request into a reusable template. The document, signer
+   * order and placed fields travel; names, emails and field values do not (a
+   * template is a blank form, not a copy of someone's signed agreement).
+   */
+  async createFromRequest(
+    user: AuthenticatedUser,
+    requestId: string,
+    input: { name?: string; description?: string } = {},
+  ) {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    const request = await this.prisma.signingRequest.findFirst({
+      where: { id: requestId, organizationId: orgId },
+      include: {
+        document: { select: { title: true } },
+        signers: { orderBy: { orderIndex: 'asc' }, select: { id: true, orderIndex: true } },
+        fields: { orderBy: [{ pageNumber: 'asc' }, { createdAt: 'asc' }] },
+      },
+    });
+    if (!request) throw new NotFoundException('Signing request not found');
+    if (request.fields.length > MAX_FIELDS_PER_TEMPLATE) {
+      throw new BadRequestException(
+        `A template may define at most ${MAX_FIELDS_PER_TEMPLATE} fields`,
+      );
+    }
+
+    const orderBySigner = new Map(request.signers.map((signer) => [signer.id, signer.orderIndex]));
+    const baseTitle = request.title ?? request.document.title;
+    const name = (input.name?.trim() || `${baseTitle} template`).slice(0, 120);
+    return this.prisma.template.create({
+      data: {
+        organizationId: orgId,
+        createdById: user.id,
+        name,
+        description:
+          input.description?.trim() || `Fields copied from the signing request "${baseTitle}"`,
+        status: 'ACTIVE',
+        fields: request.fields.length
+          ? {
+              create: request.fields.map((field) => ({
+                type: field.type,
+                name: field.name,
+                key: field.key,
+                isRequired: field.isRequired,
+                pageNumber: field.pageNumber,
+                assigneeOrder: field.signerId ? (orderBySigner.get(field.signerId) ?? 0) : 0,
+                x: field.x,
+                y: field.y,
+                width: field.width,
+                height: field.height,
+                options: (field.options ?? undefined) as Prisma.InputJsonValue | undefined,
+              })),
+            }
+          : undefined,
+      },
+      include: { fields: true },
+    });
+  }
+
   async list(
     user: AuthenticatedUser,
     query: {

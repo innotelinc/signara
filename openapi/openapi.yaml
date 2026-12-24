@@ -51,6 +51,8 @@ tags:
     description: Reusable fields and variables
   - name: signatures
     description: Signing requests and public token-based signing
+  - name: verify
+    description: Public hash verification of sealed documents and audit certificates
   - name: audit
     description: Audit log and evidence exports
   - name: billing
@@ -557,6 +559,32 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TemplateDetail' }
+  /templates/from-request/{requestId}:
+    post:
+      tags: [templates]
+      x-tenant-required: true
+      summary: Create a reusable template from a signing request
+      description: >-
+        Copies the signer order and placed fields of a signing request into a new
+        template. Signer names, emails and field values are not copied.
+      parameters:
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '201':
+          description: Template created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TemplateDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /templates/{id}:
     get:
       tags: [templates]
@@ -721,6 +749,119 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/EvidenceReport' }
+  /signatures/requests/{id}/signers/{signerId}:
+    patch:
+      tags: [signatures]
+      x-tenant-required: true
+      summary: Correct a signer's name or email on an active request
+      description: >-
+        A changed email rotates the signing token (the old link stops working),
+        resets any passed identity checks, and sends a fresh invitation. The
+        change is recorded as a `SIGNER_CORRECTED` audit event.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: signerId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                name: { type: string }
+      responses:
+        '200':
+          description: Signer corrected (or unchanged)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  changed: { type: boolean }
+                  signer:
+                    type: object
+                    properties:
+                      id: { type: string, format: uuid }
+                      email: { type: string, format: email }
+                      name: { type: string, nullable: true }
+                      role: { $ref: '#/components/schemas/SignerRole' }
+                      status: { $ref: '#/components/schemas/SignerStatus' }
+                      orderIndex: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /signatures/requests/{id}/copy:
+    post:
+      tags: [signatures]
+      x-tenant-required: true
+      summary: Copy a request into a new one with new signing links and cleared field values
+      description: >-
+        Same document, signers, order, mode, message and field placements, with
+        fresh signing tokens and every field value cleared. Identity check
+        settings travel with the signers.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sendInvites: { type: boolean, default: true }
+                deadline: { type: string, format: date-time }
+      responses:
+        '201':
+          description: New request created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SigningRequestDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /signatures/requests/{id}/finalize:
+    post:
+      tags: [signatures]
+      x-tenant-required: true
+      summary: Seal (or re-seal) a completed request's signed copy and audit certificate
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sealed artifacts stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  sealedPdfSha256: { type: string, nullable: true }
+                  evidenceSha256: { type: string }
+                  finalizedAt: { type: string, format: date-time }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /signatures/requests/{id}/download:
+    get:
+      tags: [signatures]
+      x-tenant-required: true
+      summary: Time-limited download link for the sealed signed copy or audit certificate
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: artifact
+          in: query
+          schema: { type: string, enum: [signed, certificate], default: signed }
+      responses:
+        '200':
+          description: Presigned download link
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+                  sha256: { type: string, nullable: true }
+                  fileName: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
   /signatures/requests/{id}/in-person-session:
     post:
       tags: [signatures]
@@ -898,6 +1039,94 @@ paths:
                         type: { $ref: '#/components/schemas/SignatureEventType' }
                         createdAt: { type: string, format: date-time }
                         metadata: { type: object }
+  /signatures/public/{token}/verification/email-code:
+    post:
+      tags: [signatures]
+      security: []
+      summary: Email a one-time verification code to the signer
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Code sent (rate limited to one per minute)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent: { type: boolean }
+                  expiresAt: { type: string, format: date-time }
+                  expiresInMinutes: { type: integer }
+                  resendAfterSeconds: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { description: Too many requests — wait before requesting another code }
+  /signatures/public/{token}/verification/email-code/verify:
+    post:
+      tags: [signatures]
+      security: []
+      summary: Verify the emailed one-time code
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignerVerificationInput' }
+      responses:
+        '200':
+          description: Code accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignerVerificationResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { description: Too many incorrect attempts }
+  /signatures/public/{token}/verification/access-code/verify:
+    post:
+      tags: [signatures]
+      security: []
+      summary: Verify the access code the sender handed over
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignerVerificationInput' }
+      responses:
+        '200':
+          description: Access code accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignerVerificationResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { description: Too many incorrect attempts — locked for 15 minutes }
+
+  # --------------------------------------------------------------- verify ---
+  /verify:
+    post:
+      tags: [verify]
+      security: []
+      summary: Check whether a SHA-256 hash belongs to a sealed file from this deployment
+      description: >-
+        Public lookup by the SHA-256 of a sealed signed document or audit
+        certificate. A match confirms the file is byte-for-byte the one this
+        deployment sealed and reports whether its audit hash chain is intact.
+        No emails, user IDs or organization details are returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hash]
+              properties:
+                hash: { type: string, description: SHA-256 hex (64 characters) }
+      responses:
+        '200':
+          description: Match or no match
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerifyResult' }
 
   # --------------------------------------------------------------- audit ---
   /audit:
@@ -1668,7 +1897,7 @@ components:
     # ------------------------------------------------------------ documents -
     DocumentStatus:
       type: string
-      enum: [DRAFT, AWAITING_SIGNATURE, IN_PROGRESS, COMPLETED, VOIDED, CANCELLED, EXPIRED]  # us-english-ignore: wire value
+      enum: [DRAFT, AWAITING_SIGNATURE, IN_PROGRESS, COMPLETED, VOIDED, CANCELLED, EXPIRED] # us-english-ignore: wire value
     Document:
       type: object
       properties:
@@ -1829,8 +2058,7 @@ components:
       enum: [TYPED, DRAWN, UPLOADED, CERTIFICATE]
     SignatureEventType:
       type: string
-      enum:
-        [
+      enum: [
           CREATED,
           INVITED,
           VIEWED,
@@ -1838,12 +2066,14 @@ components:
           DECLINED,
           REMINDED,
           EXPIRED,
-          CANCELLED,  # us-english-ignore: wire value
+          CANCELLED, # us-english-ignore: wire value
           VOIDED,
           APPROVED,
           REJECTED,
           DOWNLOADED,
           EMAIL_FAILED,
+          VERIFIED,
+          SIGNER_CORRECTED,
         ]
     SigningRequestCreate:
       type: object
@@ -1867,6 +2097,14 @@ components:
               name: { type: string }
               role: { $ref: '#/components/schemas/SignerRole' }
               orderIndex: { type: integer, minimum: 0 }
+              accessCode:
+                type: string
+                minLength: 6
+                maxLength: 64
+                description: A code the sender hands the signer another way before they can sign.
+              requireEmailCode:
+                type: boolean
+                description: Email the signer a one-time code when they open the signing link.
         workflowRules:
           type: array
           items:
@@ -1901,6 +2139,10 @@ components:
         - type: object
           properties:
             message: { type: string, nullable: true }
+            sealedPdfSha256: { type: string, nullable: true }
+            evidenceSha256: { type: string, nullable: true }
+            finalizedAt: { type: string, format: date-time, nullable: true }
+            auditIntegrity: { $ref: '#/components/schemas/AuditIntegrity' }
             signers:
               type: array
               items:
@@ -1914,6 +2156,16 @@ components:
                   status: { $ref: '#/components/schemas/SignerStatus' }
                   viewedAt: { type: string, format: date-time, nullable: true }
                   signedAt: { type: string, format: date-time, nullable: true }
+                  consentedAt: { type: string, format: date-time, nullable: true }
+                  consentVersion: { type: string, nullable: true }
+                  verification:
+                    type: object
+                    description: Which identity checks the sender set and whether the signer passed them.
+                    properties:
+                      accessCodeRequired: { type: boolean }
+                      emailCodeRequired: { type: boolean }
+                      verifiedAt: { type: string, format: date-time, nullable: true }
+                      verifiedMethod: { type: string, nullable: true }
             signatures:
               type: array
               items: { $ref: '#/components/schemas/Signature' }
@@ -1928,6 +2180,9 @@ components:
                   metadata: { type: object, nullable: true }
                   ipAddress: { type: string, nullable: true }
                   createdAt: { type: string, format: date-time }
+                  sequence: { type: integer, nullable: true }
+                  prevHash: { type: string, nullable: true }
+                  rowHash: { type: string, nullable: true }
     Signature:
       type: object
       properties:
@@ -2028,6 +2283,10 @@ components:
         signatureValue:
           { type: string, description: Base64 cryptographic signature produced by the key holder }
         signatureFormat: { type: string, example: RSA-SHA256 }
+        consent:
+          type: boolean
+          description: ESIGN/UETA consent to use electronic records and signatures; must be true.
+        consentVersion: { type: string, default: esign-v1 }
         fields:
           type: array
           description: >-
@@ -2052,7 +2311,7 @@ components:
           properties:
             id: { type: string, format: uuid }
             fileName: { type: string }
-            downloadUrl: { type: string, format: uri }
+            downloadUrl: { type: string, format: uri, nullable: true }
         signer:
           type: object
           properties:
@@ -2067,6 +2326,25 @@ components:
         mode: { $ref: '#/components/schemas/SigningMode' }
         allowsSigning: { type: boolean }
         authMethod: { type: string, enum: [email, oidc, certificate] }
+        verification:
+          type: object
+          description: >-
+            Identity checks the sender set. While `verified` is false the session
+            withholds the download link, placed fields and signing.
+          properties:
+            required:
+              type: array
+              items: { type: string, enum: [access_code, email_code] }
+            satisfied:
+              type: array
+              items: { type: string, enum: [access_code, email_code] }
+            verified: { type: boolean }
+            emailCode:
+              type: object
+              properties:
+                sentAt: { type: string, format: date-time, nullable: true }
+                expiresAt: { type: string, format: date-time, nullable: true }
+                resendAfterSeconds: { type: integer }
         requestedFields:
           type: array
           description: >-
@@ -2089,6 +2367,18 @@ components:
             checksumSha256: { type: string, nullable: true }
         mode: { $ref: '#/components/schemas/SigningMode' }
         status: { $ref: '#/components/schemas/DocumentStatus' }
+        auditIntegrity: { $ref: '#/components/schemas/AuditIntegrity' }
+        artifacts:
+          type: object
+          nullable: true
+          description: Sealed artifacts for a completed request; null until completed.
+          properties:
+            ready: { type: boolean }
+            sealedPdfSha256: { type: string, nullable: true }
+            evidenceSha256: { type: string, nullable: true }
+            finalizedAt: { type: string, format: date-time, nullable: true }
+            signedCopy: { type: string, enum: [sealed, not available] }
+            certificate: { type: string, enum: [sealed, not available] }
         envelope:
           type: object
           properties:
@@ -2103,6 +2393,18 @@ components:
                   status: { $ref: '#/components/schemas/SignerStatus' }
                   signedAt: { type: string, format: date-time, nullable: true }
                   authMethod: { type: string, nullable: true }
+                  consentedAt: { type: string, format: date-time, nullable: true }
+                  consentVersion: { type: string, nullable: true }
+                  verification:
+                    type: object
+                    properties:
+                      required:
+                        type: array
+                        items: { type: string, enum: [access_code, email_code] }
+                      satisfied:
+                        type: array
+                        items: { type: string, enum: [access_code, email_code] }
+                      verifiedAt: { type: string, format: date-time, nullable: true }
                   fields:
                     type: array
                     description: The placed fields this signer filled, with their values
@@ -2121,7 +2423,54 @@ components:
               metadata: { type: object, nullable: true }
               ipAddress: { type: string, nullable: true }
               userAgent: { type: string, nullable: true }
+              sequence: { type: integer, nullable: true }
+              prevHash: { type: string, nullable: true }
+              rowHash: { type: string, nullable: true }
         statement: { type: string }
+    AuditIntegrity:
+      type: object
+      description: Result of recomputing the request's SHA-256 hash chain over its audit events.
+      properties:
+        algorithm: { type: string, example: SHA-256 }
+        ok: { type: boolean }
+        chainedEvents: { type: integer }
+        legacyEvents: { type: integer, description: Events that predate hash chaining }
+        headHash: { type: string, nullable: true }
+        fingerprint: { type: string, description: SHA-256 over all chained events in order }
+        brokenAtSequence: { type: integer, description: First sequence that fails verification }
+    SignerVerificationInput:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string }
+    SignerVerificationResult:
+      type: object
+      properties:
+        success: { type: boolean }
+        verified: { type: boolean }
+        methods:
+          type: array
+          items: { type: string, enum: [access_code, email_code] }
+    VerifyResult:
+      type: object
+      description: >-
+        Public hash lookup. When match is false only that flag is returned; a
+        match names the file kind, request summary, and audit-chain result.
+      properties:
+        match: { type: boolean }
+        fileKind: { type: string, enum: [signed-document, certificate] }
+        requestId: { type: string, format: uuid }
+        title: { type: string }
+        status: { $ref: '#/components/schemas/DocumentStatus' }
+        completedAt: { type: string, format: date-time, nullable: true }
+        documentSha256: { type: string, nullable: true }
+        signerCount: { type: integer }
+        auditChain:
+          type: object
+          properties:
+            ok: { type: boolean }
+            chainedEvents: { type: integer }
+            headHash: { type: string, nullable: true }
 
     # --------------------------------------------------------------- audit -
     AuditOutcome:

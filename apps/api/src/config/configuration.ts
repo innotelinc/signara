@@ -159,6 +159,13 @@ export default () => ({
     // become harassment.
     max: Number(process.env.REMINDER_MAX ?? 3),
   },
+  // PAdES document sealing: each organization gets a self-signed seal
+  // certificate the first time one of its requests completes; the private key
+  // is encrypted with CRYPTO_MASTER_KEY. SEAL_TIMESTAMP_URL optionally adds
+  // an RFC 3161 timestamp (PAdES B-T) when the service answers.
+  seal: {
+    timestampUrl: process.env.SEAL_TIMESTAMP_URL ?? '',
+  },
   // Outbound signing webhooks (issue #85). `allowPrivate` is off by default:
   // endpoint URLs are tenant-supplied and the API is inside the deployment
   // network, so a webhook is otherwise a clean SSRF pivot onto Redis,
