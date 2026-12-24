@@ -1,4 +1,9 @@
-import { Injectable, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID, createHash } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -9,6 +14,9 @@ interface TokenPair {
   refreshToken: string;
   expiresIn: number;
 }
+
+/** Error codes the web login page understands (`/login?error=...`). */
+export type LoginErrorCode = 'sso_not_configured' | 'sso_failed';
 
 interface OidcTokenResponse {
   access_token: string;
@@ -40,7 +48,34 @@ export class AuthService {
     return this.config.get<string>('auth.cookieDomain') ?? '';
   }
 
+  /** Web login page that explains a failed Cerulean sign-in. */
+  loginErrorUrl(code: LoginErrorCode): string {
+    return new URL(`/login?error=${code}`, this.webUrl()).toString();
+  }
+
+  /**
+   * Whether the OIDC settings needed for Cerulean sign-in are present end to
+   * end: the browser redirect, the code exchange, the userinfo lookup and the
+   * client secret the token endpoint requires. Without them sign-in cannot
+   * complete, so the login route returns to the web error page instead.
+   */
+  ssoConfigured(): boolean {
+    return Boolean(
+      this.config.get<string>('oidc.authorizationUrl') &&
+      this.config.get<string>('oidc.clientId') &&
+      this.config.get<string>('oidc.clientSecret') &&
+      this.config.get<string>('oidc.redirectUri') &&
+      this.config.get<string>('oidc.tokenUrl') &&
+      this.config.get<string>('oidc.userinfoUrl'),
+    );
+  }
+
   buildLoginUrl(state: string): string {
+    if (!this.ssoConfigured()) {
+      throw new ServiceUnavailableException(
+        'Cerulean single sign-on is not configured on this server (OIDC settings are missing)',
+      );
+    }
     const params = new URLSearchParams({
       client_id: this.config.get<string>('oidc.clientId') ?? '',
       response_type: 'code',

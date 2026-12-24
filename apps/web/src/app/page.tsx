@@ -15,8 +15,6 @@ import {
   ScanLine,
   KeyRound,
 } from 'lucide-react';
-import { env } from '@/lib/env';
-
 const FEATURES: Array<{
   icon: typeof FileSignature;
   title: string;
@@ -100,7 +98,9 @@ const STEPS = [
 ];
 
 export default function LandingPage() {
-  const loginHref = `${env.apiUrl}/api/v1/auth/login?next=/dashboard`;
+  // The login page starts the API OIDC redirect and explains the error when
+  // Cerulean SSO is not configured on this server.
+  const loginHref = '/login';
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-ink-900">

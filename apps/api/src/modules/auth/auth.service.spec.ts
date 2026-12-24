@@ -11,7 +11,9 @@ function configValue(key: string): string | string[] | undefined {
   const values: Record<string, string | string[]> = {
     'auth.jwtAccessSecret': ACCESS_SECRET,
     'auth.jwtRefreshSecret': REFRESH_SECRET,
+    'app.webUrl': 'https://app.example.test',
     'oidc.clientId': 'signara-test',
+    'oidc.clientSecret': 'client-secret-for-tests',
     'oidc.redirectUri': 'https://api.example.test/api/v1/auth/callback',
     'oidc.authorizationUrl': 'https://auth.example.test/application/o/authorize/',
     'oidc.tokenUrl': 'https://auth.example.test/application/o/token/',
@@ -50,6 +52,35 @@ describe('AuthService security invariants', () => {
     expect(service.parseLoginState(service.createLoginState('/dashboard'))).toBe('/dashboard');
     expect(() => service.parseLoginState(`${state}.tampered`)).toThrow(
       'Invalid or expired login state',
+    );
+  });
+
+  it('reports Cerulean SSO as unconfigured when OIDC settings are missing', () => {
+    const unconfigured = new AuthService(
+      {
+        get: (key: string) => (key.startsWith('oidc.') ? undefined : configValue(key)),
+      } as unknown as ConfigService,
+      prismaMock as unknown as PrismaService,
+    );
+
+    const noSecret = new AuthService(
+      {
+        get: (key: string) => (key === 'oidc.clientSecret' ? '' : configValue(key)),
+      } as unknown as ConfigService,
+      prismaMock as unknown as PrismaService,
+    );
+
+    expect(unconfigured.ssoConfigured()).toBe(false);
+    expect(() => unconfigured.buildLoginUrl('state')).toThrow(
+      'Cerulean single sign-on is not configured',
+    );
+    expect(noSecret.ssoConfigured()).toBe(false);
+    expect(service.loginErrorUrl('sso_failed')).toBe(
+      'https://app.example.test/login?error=sso_failed',
+    );
+    expect(service.ssoConfigured()).toBe(true);
+    expect(service.buildLoginUrl('state')).toBe(
+      'https://auth.example.test/application/o/authorize/?client_id=signara-test&response_type=code&scope=openid+profile+email&redirect_uri=https%3A%2F%2Fapi.example.test%2Fapi%2Fv1%2Fauth%2Fcallback&state=state',
     );
   });
 

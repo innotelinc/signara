@@ -27,7 +27,7 @@ Interactive login is browser-based:
 
 ```
 GET /api/v1/auth/login?next=/dashboard   → 302 to Authentik
-GET /api/v1/auth/callback?code=&state=   → session cookies set
+GET /api/v1/auth/callback?code=&state=   → session cookies set (failures redirect to /login?error=sso_failed)
 ```
 
 ## Tenancy & idempotency

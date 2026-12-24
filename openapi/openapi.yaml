@@ -79,7 +79,11 @@ paths:
           schema: { type: string }
           description: Post-login path on the web app
       responses:
-        '302': { description: Redirect to Authentik authorize endpoint }
+        '302':
+          description: >-
+            Redirect to the Authentik authorize endpoint. When the server has no OIDC
+            settings (Cerulean SSO not configured), redirects to the web login page at
+            `/login?error=sso_not_configured` instead of sending the browser to an empty URL.
   /auth/callback:
     get:
       tags: [auth]
@@ -90,8 +94,12 @@ paths:
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: error, in: query, required: false, schema: { type: string } }
       responses:
-        '302': { description: Redirect to the web app with session cookies }
-        '401': { $ref: '#/components/responses/Unauthorized' }
+        '302':
+          description: >-
+            Redirect to the web app with session cookies on success. On an identity provider
+            error (including a canceled sign-in), a missing or invalid state, or a failed token
+            exchange, redirects to the web login page at `/login?error=sso_failed` instead of
+            returning JSON.
   /auth/refresh:
     post:
       tags: [auth]
