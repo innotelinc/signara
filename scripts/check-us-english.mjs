@@ -18,7 +18,9 @@
  * the guard: an occurrence beyond the recorded count still fails. Generated
  * lockfiles, non-English translation catalogs and the baseline record itself are
  * not this project's prose and are skipped — the baseline quotes every British
- * form it counts, and it did not exist when it was written.
+ * form it counts, and it did not exist when it was written. The vendored
+ * `signudoc/` tree is the upstream SignuDoc project imported as-is; it keeps
+ * its own prose and spelling, so this repository's guard does not scan it.
  *
  * Exit status: 0 clean, 1 findings, 2 no Git checkout or unreadable baseline.
  *
@@ -152,9 +154,13 @@ const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml
 /** Translation catalogs: only the English one is this project's text. */
 const TRANSLATION_CATALOG = /(^|\/)(locales?)\/([^/]+)\//;
 
+/** Imported upstream projects that answer to their own conventions, not this guard. */
+const VENDORED_TREES = ["signudoc/"];
+
 /** Whether this path is outside what the guard checks. */
 export function isSkipped(file) {
   if (ALLOWED_FILES.has(file)) return true;
+  if (VENDORED_TREES.some((prefix) => file.startsWith(prefix))) return true;
   if (LOCKFILE.test(file)) return true;
   if (BASELINE_FILE.test(file)) return true;
   const catalog = TRANSLATION_CATALOG.exec(file);
