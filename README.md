@@ -154,11 +154,33 @@ signara/
 │   ├── nginx/                  # Legacy direct NGINX Proxy Manager automation
 │   └── backup/                 # Backup & restore scripts
 ├── docs/                       # Architecture, Security, Deployment, API, guides...
+├── signudoc/                   # Upstream SignuDoc app, imported as-is (not a workspace)
 ├── .github/workflows/          # CI, security, image publishing, manual smoke checks
 ├── docker-compose.dev.yml      # Full local stack
 ├── docker-compose.prod.yml     # Production stack
 └── setup.sh                    # One-shot provisioner
 ```
+
+### SignuDoc
+
+`signudoc/` is the upstream [SignuDoc](https://github.com/NYLLON-SOFTWARE/signudoc)
+app (v0.10.0), imported as-is. It keeps its own `package.json`, lockfile, database
+migrations, tests and docs, and is separate from the Signara workspaces and
+Compose stack. To run it locally:
+
+```bash
+cd signudoc
+npm ci
+cp .env.example .env.local
+npm run db:migrate
+npm run dev
+```
+
+`npm run db:migrate` expects a Postgres server at the `DATABASE_URL` in
+`.env.local` (`npm run db:start` starts one with Docker). SignuDoc's own GitHub
+Actions files under `signudoc/.github/workflows/` do not run from this repository;
+use [signudoc/README.md](signudoc/README.md) and
+[signudoc/docs/development.md](signudoc/docs/development.md) for its guides.
 
 ## Development
 

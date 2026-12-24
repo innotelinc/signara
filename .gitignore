@@ -6,6 +6,10 @@ node_modules/
 # Build output
 dist/
 build/
+# SignuDoc ships the PDF.js worker under a build/ directory. Keep the vendored
+# SignuDoc tree trackable despite the build/ rule above.
+!signudoc/public/pdfjs/**/build/
+!signudoc/public/pdfjs/**/build/**
 .next/
 out/
 coverage/
