@@ -67,7 +67,7 @@ export default async function DashboardPage({
       ? requestedPage
       : 1;
   let result: DashboardEnvelopePage | undefined;
-  let initialState: "default" | "empty" | "error" = "error";
+  let initialState: "default" | "empty" | "error";
   // Whose envelopes can be shown: one's own, one's teams' too when one is
   // on a team, and every sent one for an administrator.
   let views: DashboardView[] = ["mine"];

@@ -2823,7 +2823,6 @@ export async function finalizeEnvelope(
   };
   let signedPdf: StoredSealedPdf | null = null;
   let certificate: StoredSealedPdf | null = null;
-  let recipientCertificate: StoredSealedPdf | null = null;
 
   try {
     signedPdf = {
@@ -2856,7 +2855,7 @@ export async function finalizeEnvelope(
         storageService,
       },
     );
-    recipientCertificate = await storeRecipientEnvelopeCertificatePdf(
+    const recipientCertificate = await storeRecipientEnvelopeCertificatePdf(
       {
         auditEvents: input.auditEvents,
         certificate: {
@@ -2890,13 +2889,6 @@ export async function finalizeEnvelope(
         : []),
       ...(certificate
         ? [storageService.deleteObject(certificate.key).catch(() => undefined)]
-        : []),
-      ...(recipientCertificate
-        ? [
-            storageService
-              .deleteObject(recipientCertificate.key)
-              .catch(() => undefined),
-          ]
         : []),
     ]);
     throw error;

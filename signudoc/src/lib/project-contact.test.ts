@@ -86,13 +86,17 @@ test("nothing in the repository points at a site or a mailbox run by the project
 
 test("security reports go through GitHub, not to an email address", () => {
   const text = readFileSync(path.join(repoRoot, "SECURITY.md"), "utf8");
+  const advisoryUrl =
+    "https://github.com/NYLLON-SOFTWARE/SignuDoc/security/advisories/new";
+  // Every complete URL in the file, so the advisory link must match exactly
+  // instead of appearing anywhere inside a longer address.
+  const urls = text.match(/https:\/\/[^\s)\]>"']+/g) ?? [];
 
   assert.doesNotMatch(text, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i);
   assert.doesNotMatch(text, /mailto:/i);
 
   assert.ok(
-    readFileSync(path.join(repoRoot, "SECURITY.md"), "utf8").includes(
-      "https://github.com/NYLLON-SOFTWARE/SignuDoc/security/advisories/new",
-    ),
+    urls.some((url) => url === advisoryUrl),
+    "SECURITY.md must link to GitHub's private vulnerability reporting form",
   );
 });
