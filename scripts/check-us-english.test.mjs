@@ -76,7 +76,7 @@ describe("the US English guard", () => {
     }
   });
 
-  it("skips lockfiles, non-English catalogs, baseline records and the guard itself", () => {
+  it("skips lockfiles, non-English catalogs, baseline records, the guard itself and the vendored signudoc tree", () => {
     for (const file of [
       "package-lock.json",
       "mobile/package-lock.json",
@@ -93,6 +93,9 @@ describe("the US English guard", () => {
     assert.equal(isSkipped("conf/locale/de/LC_MESSAGES/django.po"), true);
     assert.equal(isSkipped("apps/web/public/locales/fr/translation.json"), true);
     assert.equal(isSkipped("apps/web/public/locales/en/translation.json"), false);
+    assert.equal(isSkipped("signudoc/README.md"), true);
+    assert.equal(isSkipped("signudoc/src/lib/services/signing-providers.ts"), true);
+    assert.equal(isSkipped("signudoc-fork/README.md"), false);
     assert.equal(isSkipped("docs/Guide.md"), false);
   });
 

@@ -8,7 +8,7 @@
 useDefault = true
 
 [allowlist]
-description = "Public i18n catalogs and OIDC JWKS endpoint paths — no credentials"
+description = "Public i18n catalogs, OIDC JWKS endpoint paths and imported test fixtures — no credentials"
 paths = [
   # The catalogs are byte-identity pinned (see .prettierignore and
   # apps/web/public/locales/README.md) and are served to browsers verbatim.
@@ -18,6 +18,11 @@ paths = [
   # secret, and they cannot be reformatted to avoid the match without
   # breaking the byte-identity the harvest rests on.
   '''apps/web/public/locales/.*\.json''',
+  # SignuDoc test fixtures (imported upstream under signudoc/): fake Vercel Blob
+  # tokens and a password-protected test PDF are made-up test data, not
+  # credentials.
+  '''signudoc/src/lib/backup\.test\.ts''',
+  '''signudoc/src/lib/pdf-preview-error\.test\.ts''',
 ]
 # OIDC discovery / JWKS endpoint paths. The generic-api-key heuristic reads the
 # "host:port/path" form of a URL as key:value, so what it captures is the
