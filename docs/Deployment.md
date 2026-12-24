@@ -627,8 +627,11 @@ cd /usr/src/projects/complete/1-primary/signara
 COMPOSE="docker compose -f docker-compose.prod.yml -f docker-compose.override.prod.yml"
 
 # 1. Name what you are leaving behind, so rollback is a retag and not a rebuild.
-docker tag ghcr.io/innotelinc/signara-api:latest signara-api:rollback-$(date +%Y%m%d)
-docker tag ghcr.io/innotelinc/signara-web:latest signara-web:rollback-$(date +%Y%m%d)
+#    A host build produces local images. Tag the current local images, not the
+#    registry tags: the registry tags are the OLD code on this host, and the new
+#    build replaces them in the local repo.
+docker tag signara-api:latest signara-api:rollback-$(date +%Y%m%d)
+docker tag signara-web:latest signara-web:rollback-$(date +%Y%m%d)
 
 # 2. Back up first. A migration is the one step a rollback cannot undo.
 make backup
@@ -640,11 +643,25 @@ $COMPOSE build api frontend migrate
 # 4. Schema, then the long-running services.
 $COMPOSE run --rm migrate           # prisma migrate deploy, once
 $COMPOSE up -d --no-deps api frontend
+
+# 5. Pin the new local build so a later `pull` cannot restore the old code.
+#    The host build leaves untagged local images; give them a stable name and
+#    write that name into .env. Once pinned, `docker compose pull` looks for
+#    those names on the registry and fails instead of fetching anything.
+NEW_API=$(docker images --format '{{.ID}}' signara-api | head -n1)
+NEW_WEB=$(docker images --format '{{.ID}}' signara-web | head -n1)
+docker tag "$NEW_API" signara-api:host-$(git rev-parse --short HEAD)
+docker tag "$NEW_WEB" signara-web:host-$(git rev-parse --short HEAD)
+# Then set, in .env:
+#   SIGNARA_API_IMAGE=signara-api:host-<sha>
+#   SIGNARA_WEB_IMAGE=signara-web:host-<sha>
 ```
 
-### 6.2 Registry artifacts (pin what you run)
+### 6.2 Pin what you run (registry or local)
 
-Set both images in `.env` and the upgrade becomes a pull:
+Set both images in `.env` and the upgrade becomes a pull or a rebuild:
+
+**Registry artifacts.** For a deployment that pulls published images:
 
 ```bash
 SIGNARA_API_IMAGE=ghcr.io/innotelinc/signara-api:sha-<commit>
@@ -659,6 +676,26 @@ what makes rollback a variable change rather than a rebuild. Then:
 ```bash
 $COMPOSE pull api frontend migrate
 $COMPOSE run --rm migrate
+$COMPOSE up -d --no-deps api frontend
+```
+
+**Host-built artifacts.** For a host build, the local images have no registry
+address. Give them a stable local name and pin that name in `.env`:
+
+```bash
+SIGNARA_API_IMAGE=signara-api:host-<sha>
+SIGNARA_WEB_IMAGE=signara-web:host-<sha>
+```
+
+These names exist only in the local Docker image store. A future
+`docker compose pull` looks for them on the registry and fails (404) instead of
+restoring an older image, so pinning the local tag is what keeps an old SHA tag
+from coming back through a pull. The current production pins are
+`signara-api:host-main-13bae50` and `signara-web:host-main-13bae50`.
+
+With the local tags pinned, recreate the two services from the pinned images:
+
+```bash
 $COMPOSE up -d --no-deps api frontend
 ```
 
@@ -700,6 +737,23 @@ Retag or re-point the two services and recreate them — `up -d --no-deps api
 frontend` with the previous image ref — then repeat §6.4. Restore the dump **only**
 if a migration was applied: restoring over a healthy database to undo an
 application change loses every write since the dump for no reason.
+
+**If you pinned local tags** (§6.1 step 5, §6.2 host-artifacts), the previous
+build is already saved as `signara-*:rollback-<date>`. Set `.env` back to that
+tag and recreate:
+
+```bash
+# Restore the .env pins to the saved rollback tag — change only the two lines.
+SIGNARA_API_IMAGE=signara-api:rollback-<date>
+SIGNARA_WEB_IMAGE=signara-web:rollback-<date>
+
+$COMPOSE up -d --no-deps api frontend
+```
+
+**If you pulled registry artifacts** (§6.2 registry), set `.env` back to the
+previous `sha-<commit>` (or version tag) and recreate the same way. Do not run
+`docker compose pull` expecting it to fetch the saved local tags — those names
+are not on any registry.
 
 ## 7. Post-setup checklist
 
