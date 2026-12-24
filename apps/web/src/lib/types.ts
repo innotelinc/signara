@@ -121,7 +121,81 @@ export interface SignerDraft {
   name?: string;
   role: SignerRole;
   orderIndex: number;
+  /** Email a one-time code when the signer opens the link. */
+  requireEmailCode?: boolean;
+  /** A code the sender hands the signer another way. */
+  accessCode?: string;
 }
+
+export type SignerCheckMethod = 'access_code' | 'email_code';
+
+/** What the sender sees about a signer's identity checks (never the hashes). */
+export interface SignerVerification {
+  accessCodeRequired: boolean;
+  emailCodeRequired: boolean;
+  verifiedAt: string | null;
+  verifiedMethod: string | null;
+}
+
+export interface RequestSigner {
+  id: string;
+  email: string;
+  name: string | null;
+  role: SignerRole;
+  status: string;
+  orderIndex: number;
+  viewedAt?: string | null;
+  signedAt?: string | null;
+  consentedAt?: string | null;
+  consentVersion?: string | null;
+  verification?: SignerVerification;
+}
+
+/** Tamper-evidence result over a request's hash-chained audit events. */
+export interface AuditIntegrity {
+  algorithm: string;
+  ok: boolean;
+  chainedEvents: number;
+  legacyEvents: number;
+  headHash?: string | null;
+  fingerprint?: string;
+  brokenAtSequence?: number;
+}
+
+/** A signing request as the sender's detail view reads it. */
+export interface RequestDetail {
+  id: string;
+  status: DocumentStatus;
+  mode: 'SEQUENTIAL' | 'PARALLEL';
+  title: string | null;
+  message: string | null;
+  deadline: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  finalizedAt?: string | null;
+  documentId: string;
+  sealedPdfSha256?: string | null;
+  evidenceSha256?: string | null;
+  document: { id: string; title: string; fileName: string };
+  signers: RequestSigner[];
+  events: Array<{ id: string; type: string; createdAt: string; signerId?: string | null }>;
+  auditIntegrity: AuditIntegrity;
+}
+
+/** Public hash lookup result from POST /api/v1/verify. */
+export type VerifyResult =
+  | { match: false }
+  | {
+      match: true;
+      fileKind: 'signed-document' | 'certificate';
+      requestId: string;
+      title: string;
+      status: string;
+      completedAt: string | null;
+      documentSha256: string | null;
+      signerCount: number;
+      auditChain: { ok: boolean; chainedEvents: number; headHash: string | null };
+    };
 
 export interface CreatedSigningRequest {
   id: string;

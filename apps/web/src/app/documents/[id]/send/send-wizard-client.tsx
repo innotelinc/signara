@@ -113,10 +113,43 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
     [signers],
   );
 
+  const checkIssue = useMemo(() => {
+    const bad = signers.find(
+      (s) =>
+        s.role !== 'CC' &&
+        s.accessCode !== undefined &&
+        s.accessCode.trim() !== '' &&
+        s.accessCode.trim().length < 6,
+    );
+    return bad
+      ? `The access code for ${bad.email} must be at least 6 characters (or leave it blank).`
+      : null;
+  }, [signers]);
+
   const canContinue = useMemo(() => {
     if (signers.length === 0) return false;
+    if (
+      signers.some(
+        (s) =>
+          s.role !== 'CC' &&
+          s.accessCode !== undefined &&
+          s.accessCode.trim().length > 0 &&
+          s.accessCode.trim().length < 6,
+      )
+    ) {
+      return false;
+    }
     return signers.length === new Set(signers.map((s) => s.email)).size;
   }, [signers]);
+
+  const updateSignerCheck = (
+    email: string,
+    patch: Partial<Pick<SignerDraft, 'requireEmailCode' | 'accessCode'>>,
+  ) => {
+    setSigners((prev) => prev.map((s) => (s.email === email ? { ...s, ...patch } : s)));
+  };
+
+  const accessCodeSigners = signers.filter((s) => s.role !== 'CC' && s.accessCode?.trim());
 
   async function submit() {
     setSending(true);
@@ -133,6 +166,8 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
           name: s.name,
           role: s.role,
           orderIndex: s.orderIndex,
+          ...(s.role !== 'CC' && s.requireEmailCode ? { requireEmailCode: true } : {}),
+          ...(s.role !== 'CC' && s.accessCode?.trim() ? { accessCode: s.accessCode.trim() } : {}),
         })),
         sendInvites: !deliverInPerson,
       });
@@ -216,6 +251,14 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
                 <p className="mt-1 font-medium">{created.status.replaceAll('_', ' ')}</p>
               </div>
             </div>
+            {accessCodeSigners.length > 0 && (
+              <div className="mt-6 w-full rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-left text-xs leading-relaxed text-amber-800">
+                <strong>Share the access codes separately.</strong> Give each access code to its
+                signer through a channel other than the invitation email (for example, in person or
+                by phone). The code is not included in the email, and it cannot be shown again after
+                you leave this page.
+              </div>
+            )}
             {deliverInPerson && handoverSigners.length > 0 && (
               <div className="mt-6 w-full space-y-2">
                 {handoverSigners.map((signer) => (
@@ -391,6 +434,34 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
                         <span className="font-normal text-slate-500">{signer.email}</span>
                       </p>
                       <p className="text-xs text-slate-400">{ROLE_LABEL[signer.role]}</p>
+                      {signer.role !== 'CC' && (
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                          <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-primary-600"
+                              checked={Boolean(signer.requireEmailCode)}
+                              onChange={(e) =>
+                                updateSignerCheck(signer.email, {
+                                  requireEmailCode: e.target.checked,
+                                })
+                              }
+                              aria-label={`Require an emailed code for ${signer.email}`}
+                            />
+                            Email a one-time code
+                          </label>
+                          <input
+                            className="input h-8 w-56 text-xs"
+                            placeholder="Access code (optional, 6+ chars)"
+                            value={signer.accessCode ?? ''}
+                            onChange={(e) =>
+                              updateSignerCheck(signer.email, { accessCode: e.target.value })
+                            }
+                            aria-label={`Access code for ${signer.email}`}
+                            autoComplete="off"
+                          />
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-1">
                       <Button
@@ -425,7 +496,8 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
               </ul>
             )}
 
-            <div className="mt-6 flex justify-end">
+            <div className="mt-6 flex items-center justify-between gap-3">
+              <p className="text-xs text-amber-700">{checkIssue}</p>
               <Button onClick={() => setStep('settings')} disabled={!canContinue}>
                 Next: Options
                 <ArrowRight className="h-4 w-4" />
@@ -636,6 +708,7 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
                     <th className="th">Email</th>
                     <th className="th">Name</th>
                     <th className="th">Role</th>
+                    <th className="th">Identity checks</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -648,6 +721,27 @@ export function SendWizardClient({ documentId }: { documentId: string }) {
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
                           {ROLE_LABEL[signer.role]}
                         </span>
+                      </td>
+                      <td className="td">
+                        {signer.role === 'CC' ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {signer.accessCode?.trim() && (
+                              <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
+                                Access code
+                              </span>
+                            )}
+                            {signer.requireEmailCode && (
+                              <span className="rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
+                                Email code
+                              </span>
+                            )}
+                            {!signer.accessCode?.trim() && !signer.requireEmailCode && (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}

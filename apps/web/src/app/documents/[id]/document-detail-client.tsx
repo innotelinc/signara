@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   FileText,
@@ -28,6 +30,7 @@ import {
 } from '@/components/ui/card';
 import { Button, Spinner } from '@/components/ui/button';
 import { SelfSignPanel } from './self-sign-panel';
+import { RequestPanel } from './request-panel';
 import type { DocumentDetail } from '@/lib/types';
 
 const STATUS_TONE: Record<string, 'gray' | 'green' | 'blue' | 'amber' | 'red'> = {
@@ -67,6 +70,9 @@ export function DocumentDetailClient({ documentId }: { documentId: string }) {
   // template's placed fields, and an unlinked document would otherwise open a
   // blank page — see SelfSignPanel.
   const [selfSignOpen, setSelfSignOpen] = useState(false);
+  // Which signing request is expanded to show signers, sealed copies and the
+  // audit-chain check.
+  const [openRequestId, setOpenRequestId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -345,38 +351,70 @@ export function DocumentDetailClient({ documentId }: { documentId: string }) {
                 </p>
               ) : (
                 <ul className="divide-y divide-slate-100">
-                  {doc.signingRequests.map((req) => (
-                    <li key={req.id} className="flex items-center justify-between px-5 py-3">
-                      <div className="flex items-center gap-3">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-50">
-                          <FileText className="h-4 w-4 text-primary-600" />
-                        </span>
-                        <div>
-                          <p className="text-sm font-medium">{req.title ?? doc.title}</p>
-                          <p className="text-xs text-slate-500">
-                            {req.mode.toLowerCase()} ·{' '}
-                            {new Date(req.createdAt).toLocaleDateString()}
-                          </p>
+                  {doc.signingRequests.map((req) => {
+                    const open = openRequestId === req.id;
+                    return (
+                      <li key={req.id}>
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-50">
+                              <FileText className="h-4 w-4 text-primary-600" />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium">
+                                {req.title ?? doc.title}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {req.mode.toLowerCase()} ·{' '}
+                                {new Date(req.createdAt).toLocaleDateString()}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(req.status === 'AWAITING_SIGNATURE' ||
+                              req.status === 'IN_PROGRESS') && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => void signInPerson(req.id)}
+                                loading={busy === `in-person-${req.id}`}
+                              >
+                                <Handshake className="h-4 w-4" />
+                                Sign in person
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setOpenRequestId(open ? null : req.id)}
+                              aria-expanded={open}
+                            >
+                              {open ? (
+                                <ChevronUp className="h-4 w-4" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4" />
+                              )}
+                              Details
+                            </Button>
+                            <Badge tone={STATUS_TONE[req.status] ?? 'gray'}>
+                              {req.status.replaceAll('_', ' ')}
+                            </Badge>
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {(req.status === 'AWAITING_SIGNATURE' || req.status === 'IN_PROGRESS') && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void signInPerson(req.id)}
-                            loading={busy === `in-person-${req.id}`}
-                          >
-                            <Handshake className="h-4 w-4" />
-                            Sign in person
-                          </Button>
+                        {open && (
+                          <RequestPanel
+                            key={req.id}
+                            requestId={req.id}
+                            onChanged={() => void load()}
+                            onCopied={(newId) => {
+                              setOpenRequestId(newId);
+                              void load();
+                            }}
+                          />
                         )}
-                        <Badge tone={STATUS_TONE[req.status] ?? 'gray'}>
-                          {req.status.replaceAll('_', ' ')}
-                        </Badge>
-                      </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </CardContent>

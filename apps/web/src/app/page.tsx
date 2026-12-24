@@ -13,10 +13,16 @@ import {
   FileCheck2,
   Timer,
   ScanLine,
+  KeyRound,
 } from 'lucide-react';
 import { env } from '@/lib/env';
 
-const FEATURES = [
+const FEATURES: Array<{
+  icon: typeof FileSignature;
+  title: string;
+  description: string;
+  href?: string;
+}> = [
   {
     icon: FileSignature,
     title: 'Electronic signatures',
@@ -25,21 +31,40 @@ const FEATURES = [
   },
   {
     icon: ScanLine,
-    title: 'Audit-grade trails',
+    title: 'Hash-chained audit trail',
     description:
-      'Every view, edit and signature is recorded immutably — exportable evidence for any dispute.',
+      'Every view, edit and signature is hash-chained, so any change to the record shows up. Export evidence and a full audit report.',
+  },
+  {
+    icon: FileCheck2,
+    title: 'Sealed, verifiable copies',
+    description:
+      'Completed documents are sealed with a PAdES signature beside a standalone audit certificate. Anyone can verify a file by its SHA-256 hash.',
+    href: '/verify',
+  },
+  {
+    icon: KeyRound,
+    title: 'Signer identity checks',
+    description:
+      'Require an access code you hand over separately, an emailed one-time code, or both before a signer can open the document.',
+  },
+  {
+    icon: PenLine,
+    title: 'Sign your way, with consent',
+    description:
+      'Type or draw a signature, confirm ESIGN/UETA consent, and decline with a reason. Every choice lands in the record.',
   },
   {
     icon: Workflow,
     title: 'Workflow approvals',
     description:
-      'Route documents through ordered approvers and signers with reminders and decline handling.',
+      'Route documents through ordered approvers and signers with reminders, decline handling, and in-person signing.',
   },
   {
     icon: Layers,
     title: 'Template automation',
     description:
-      'Turn recurring agreements into templates with dynamic fields and variables. Fill, send, done.',
+      'Turn recurring agreements into templates with dynamic fields and variables, or save a sent request as a template. Fill, send, done.',
   },
   {
     icon: Fingerprint,
@@ -69,7 +94,8 @@ const STEPS = [
   {
     step: '03',
     title: 'Sign & store',
-    description: 'Signers approve from any device. Every action lands in the immutable audit trail.',
+    description:
+      'Signers approve from any device. Every action lands in the immutable audit trail.',
   },
 ];
 
@@ -88,7 +114,16 @@ export default function LandingPage() {
             <span className="text-lg font-bold tracking-tight">Signara</span>
           </div>
           <div className="flex items-center gap-4">
-            <Link href="/sign/demo" className="hidden text-sm font-medium text-slate-600 hover:text-ink-900 sm:block">
+            <Link
+              href="/verify"
+              className="hidden text-sm font-medium text-slate-600 hover:text-ink-900 sm:block"
+            >
+              Verify a document
+            </Link>
+            <Link
+              href="/sign/demo"
+              className="hidden text-sm font-medium text-slate-600 hover:text-ink-900 sm:block"
+            >
               Try the demo
             </Link>
             <Link href={loginHref} className="btn-primary">
@@ -110,9 +145,8 @@ export default function LandingPage() {
               Secure every signature.
             </h1>
             <p className="mt-5 max-w-xl text-lg leading-relaxed text-slate-300">
-              The document signing and agreement platform for teams that need control.
-              Self-hosted, multi-tenant, audit-ready — and wired into your identity stack
-              through Cerulean.
+              The document signing and agreement platform for teams that need control. Self-hosted,
+              multi-tenant, audit-ready — and wired into your identity stack through Cerulean.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Link
@@ -130,14 +164,17 @@ export default function LandingPage() {
               </a>
             </div>
             <ul className="mt-12 grid max-w-lg grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-400">
-              {['Electronic signatures', 'Immutable audit trails', 'Template automation', 'Workflow approvals'].map(
-                (item) => (
-                  <li key={item} className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-accent-400" />
-                    {item}
-                  </li>
-                ),
-              )}
+              {[
+                'Electronic signatures',
+                'Hash-chained audit trails',
+                'Sealed PDF certificates',
+                'Signer identity checks',
+              ].map((item) => (
+                <li key={item} className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-accent-400" />
+                  {item}
+                </li>
+              ))}
             </ul>
           </div>
 
@@ -226,7 +263,7 @@ export default function LandingPage() {
           </p>
         </div>
         <div className="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {FEATURES.map(({ icon: Icon, title, description }) => (
+          {FEATURES.map(({ icon: Icon, title, description, href }) => (
             <div
               key={title}
               className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm transition-shadow hover:shadow-md"
@@ -234,8 +271,25 @@ export default function LandingPage() {
               <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-50">
                 <Icon className="h-5 w-5 text-primary-600" />
               </span>
-              <h3 className="mt-4 text-base font-semibold">{title}</h3>
+              <h3 className="mt-4 text-base font-semibold">
+                {href ? (
+                  <Link href={href} className="hover:text-primary-600 hover:underline">
+                    {title}
+                  </Link>
+                ) : (
+                  title
+                )}
+              </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">{description}</p>
+              {href && (
+                <Link
+                  href={href}
+                  className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-primary-600 hover:underline"
+                >
+                  Verify a file
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              )}
             </div>
           ))}
         </div>
@@ -291,9 +345,15 @@ export default function LandingPage() {
             </span>
             <span className="text-sm font-semibold">Signara</span>
           </div>
-          <p className="text-xs text-slate-400">
-            Signara · signara.innotel.us · AGPL-3.0 · Part of the Innotel stack
-          </p>
+          <div className="flex flex-col items-center gap-2 sm:flex-row sm:gap-4">
+            <Link href="/verify" className="text-xs font-medium text-slate-500 hover:text-ink-900">
+              Verify a document
+            </Link>
+            <span className="hidden h-3 w-px bg-slate-200 sm:block" />
+            <p className="text-xs text-slate-400">
+              Signara · signara.innotel.us · AGPL-3.0 · Part of the Innotel stack
+            </p>
+          </div>
         </div>
       </footer>
     </div>
