@@ -5,6 +5,7 @@ import {
   emailCodeResendSeconds,
   generateEmailCode,
   hashAccessCode,
+  hashAccessCodeAsync,
   hashEmailCode,
   isVerificationComplete,
   normalizeCode,
@@ -21,6 +22,13 @@ describe('signer identity checks', () => {
     expect(checkAccessCode('AB12-CD', hash)).toBe(true);
     expect(checkAccessCode('ab12cd', hash)).toBe(false);
     expect(checkAccessCode('AB12-CD', 'not-a-hash')).toBe(false);
+  });
+
+  it('hashes access codes asynchronously for request creation', async () => {
+    const hash = await hashAccessCodeAsync('ab 12-cd');
+    expect(hash).toMatch(/^scrypt\$/);
+    expect(checkAccessCode('AB12-CD', hash)).toBe(true);
+    expect(checkAccessCode('AB12-CE', hash)).toBe(false);
   });
 
   it('emails six-digit codes and checks them with an HMAC, not a plain hash', () => {

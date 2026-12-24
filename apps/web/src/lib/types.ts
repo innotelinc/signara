@@ -160,6 +160,11 @@ export interface AuditIntegrity {
   headHash?: string | null;
   fingerprint?: string;
   brokenAtSequence?: number;
+  /** `broken_link`: an event fails its hash or order. `anchor_mismatch`: the
+   *  chain no longer matches the head/fingerprint sealed earlier. */
+  reason?: 'broken_link' | 'anchor_mismatch';
+  /** Whether the chain was checked against the anchor stored at sealing. */
+  anchorChecked?: boolean;
 }
 
 /** A signing request as the sender's detail view reads it. */

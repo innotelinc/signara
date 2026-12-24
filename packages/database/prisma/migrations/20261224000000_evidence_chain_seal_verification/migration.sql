@@ -26,6 +26,12 @@ ALTER TABLE "SigningRequest" ADD COLUMN "certificatePdfKey" TEXT;
 ALTER TABLE "SigningRequest" ADD COLUMN "evidenceSha256" TEXT;
 ALTER TABLE "SigningRequest" ADD COLUMN "finalizedAt" TIMESTAMP(3);
 
+-- Chain anchor recorded at first finalization, so a chain truncated or
+-- rewritten after sealing no longer verifies as intact.
+ALTER TABLE "SigningRequest" ADD COLUMN "auditHeadHash" TEXT;
+ALTER TABLE "SigningRequest" ADD COLUMN "auditFingerprint" TEXT;
+ALTER TABLE "SigningRequest" ADD COLUMN "auditEventCount" INTEGER;
+
 CREATE INDEX "SigningRequest_sealedPdfSha256_idx" ON "SigningRequest"("sealedPdfSha256");
 CREATE INDEX "SigningRequest_evidenceSha256_idx" ON "SigningRequest"("evidenceSha256");
 

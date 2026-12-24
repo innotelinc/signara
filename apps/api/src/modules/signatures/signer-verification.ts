@@ -1,4 +1,18 @@
-import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import {
+  createHmac,
+  randomBytes,
+  randomInt,
+  scrypt as scryptCallback,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scryptAsync = promisify(scryptCallback) as (
+  password: string,
+  salt: Buffer,
+  keylen: number,
+) => Promise<Buffer>;
 
 /**
  * Signer identity checks, adapted from SignuDoc's signer-checks module (MIT
@@ -44,6 +58,14 @@ export function normalizeCode(code: string): string {
 export function hashAccessCode(code: string): string {
   const salt = randomBytes(16);
   const hash = scryptSync(normalizeCode(code), salt, 32);
+
+  return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+
+/** Async variant for request creation, where many codes would block the event loop. */
+export async function hashAccessCodeAsync(code: string): Promise<string> {
+  const salt = randomBytes(16);
+  const hash = await scryptAsync(normalizeCode(code), salt, 32);
 
   return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
 }

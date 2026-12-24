@@ -33,11 +33,10 @@ import { EmailService } from '../mailer/mailer.service';
 import { AuthenticatedUser } from '../../common/types';
 import { sha256Hex } from '../../common/crypto';
 import {
-  AuditChainRow,
-  auditFingerprint,
+  buildAuditIntegrity,
   computeEventRowHash,
+  EvidenceEventRow,
   normalizeMetadataForChain,
-  verifyEventChain,
 } from './audit-chain';
 import { DocumentSealService } from './seal.service';
 import {
@@ -53,7 +52,7 @@ import {
   checkEmailCode,
   emailCodeResendSeconds,
   generateEmailCode,
-  hashAccessCode,
+  hashAccessCodeAsync,
   hashEmailCode,
   isVerificationComplete,
   normalizeCode,
@@ -224,6 +223,35 @@ export class SignaturesService {
     // sender believed was on it.
     const placements = await this.loadTemplatePlacements(templateId, orderedSigners.length);
 
+    // Access codes are hashed with async scrypt so a request with many checked
+    // signers does not block the event loop. Carbon-copy recipients never sign,
+    // so identity checks do not apply to them.
+    const signerCreates = await Promise.all(
+      orderedSigners.map(async (s, index) => {
+        const role = s.role ?? SignerRole.SIGNER;
+        const needsCheck = role !== SignerRole.CC && Boolean(s.accessCode || s.requireEmailCode);
+        return {
+          email: s.email.toLowerCase().trim(),
+          name: s.name,
+          role,
+          orderIndex: s.orderIndex ?? index,
+          status:
+            mode === SigningMode.SEQUENTIAL && index > 0
+              ? SignerStatus.PENDING
+              : SignerStatus.INVITED,
+          token: this.generateToken(),
+          check: needsCheck
+            ? {
+                create: {
+                  accessCodeHash: s.accessCode ? await hashAccessCodeAsync(s.accessCode) : null,
+                  requireEmailCode: Boolean(s.requireEmailCode),
+                },
+              }
+            : undefined,
+        };
+      }),
+    );
+
     const request = await this.prisma.signingRequest.create({
       data: {
         organizationId: orgId,
@@ -234,28 +262,7 @@ export class SignaturesService {
         mode,
         status: DocumentStatus.AWAITING_SIGNATURE,
         createdById: user.id,
-        signers: {
-          create: orderedSigners.map((s, index) => ({
-            email: s.email.toLowerCase().trim(),
-            name: s.name,
-            role: s.role ?? SignerRole.SIGNER,
-            orderIndex: s.orderIndex ?? index,
-            status:
-              mode === SigningMode.SEQUENTIAL && index > 0
-                ? SignerStatus.PENDING
-                : SignerStatus.INVITED,
-            token: this.generateToken(),
-            check:
-              s.accessCode || s.requireEmailCode
-                ? {
-                    create: {
-                      accessCodeHash: s.accessCode ? hashAccessCode(s.accessCode) : null,
-                      requireEmailCode: Boolean(s.requireEmailCode),
-                    },
-                  }
-                : undefined,
-          })),
-        },
+        signers: { create: signerCreates },
         workflowRules: input.workflowRules?.length
           ? {
               create: input.workflowRules.map((r) => ({
@@ -360,7 +367,7 @@ export class SignaturesService {
     return {
       ...rest,
       events,
-      auditIntegrity: this.auditIntegrity(events),
+      auditIntegrity: this.auditIntegrity(events, request),
       // Never hand the stored check hashes to a caller; the sender only needs
       // to know which checks are required and whether the signer passed them.
       signers: signers.map(({ check, ...signer }) => ({
@@ -421,8 +428,8 @@ export class SignaturesService {
       throw new NotFoundException('Signing session has expired');
     }
 
-    const requiredChecks = requiredSignerChecks(signer.check);
-    if (!isVerificationComplete(signer.check)) {
+    const requiredChecks = signer.role === SignerRole.CC ? [] : requiredSignerChecks(signer.check);
+    if (signer.role !== SignerRole.CC && !isVerificationComplete(signer.check)) {
       // Do not hand over the document or advance the signer to VIEWED until the
       // sender's identity checks are passed: the point of a check is to gate
       // the document itself, not only the Sign button.
@@ -513,7 +520,8 @@ export class SignaturesService {
       authMethod: signer.role === SignerRole.SIGNER ? (signer.userId ? 'oidc' : 'email') : 'email',
       verification: {
         required: requiredChecks,
-        satisfied: satisfiedMethods(signer.check?.verifiedMethod),
+        satisfied:
+          signer.role === SignerRole.CC ? [] : satisfiedMethods(signer.check?.verifiedMethod),
         verified: true,
         emailCode: { sentAt: null, expiresAt: null, resendAfterSeconds: 0 },
       },
@@ -907,15 +915,23 @@ export class SignaturesService {
     }
     const supplied = normalizeCode(String(code ?? ''));
     if (!supplied || !checkAccessCode(supplied, check.accessCodeHash)) {
-      const attempts = check.accessCodeAttempts + 1;
-      const locked = attempts >= ACCESS_CODE_MAX_ATTEMPTS;
-      await this.prisma.signerCheck.update({
+      // Atomic increment: parallel guesses each take a slot, so the attempt cap
+      // cannot be exceeded by firing requests at the same time.
+      const updated = await this.prisma.signerCheck.update({
         where: { signerId: signer.id },
-        data: {
-          accessCodeAttempts: locked ? 0 : attempts,
-          accessCodeLockedUntil: locked ? new Date(now.getTime() + ACCESS_CODE_LOCK_MS) : null,
-        },
+        data: { accessCodeAttempts: { increment: 1 } },
+        select: { accessCodeAttempts: true },
       });
+      const locked = updated.accessCodeAttempts >= ACCESS_CODE_MAX_ATTEMPTS;
+      if (locked) {
+        await this.prisma.signerCheck.update({
+          where: { signerId: signer.id },
+          data: {
+            accessCodeAttempts: 0,
+            accessCodeLockedUntil: new Date(now.getTime() + ACCESS_CODE_LOCK_MS),
+          },
+        });
+      }
       throw new BadRequestException(
         locked
           ? 'Too many incorrect attempts — try again in 15 minutes'
@@ -1083,6 +1099,8 @@ export class SignaturesService {
         data: {
           verifiedAt: null,
           verifiedMethod: null,
+          accessCodeAttempts: 0,
+          accessCodeLockedUntil: null,
           emailCodeHash: null,
           emailCodeExpiresAt: null,
           emailCodeAttempts: 0,
@@ -1164,14 +1182,15 @@ export class SignaturesService {
                 ? SignerStatus.PENDING
                 : SignerStatus.INVITED,
             token: this.generateToken(),
-            check: signer.check
-              ? {
-                  create: {
-                    accessCodeHash: signer.check.accessCodeHash,
-                    requireEmailCode: signer.check.requireEmailCode,
-                  },
-                }
-              : undefined,
+            check:
+              signer.role !== SignerRole.CC && signer.check
+                ? {
+                    create: {
+                      accessCodeHash: signer.check.accessCodeHash,
+                      requireEmailCode: signer.check.requireEmailCode,
+                    },
+                  }
+                : undefined,
           })),
         },
       },
@@ -1485,7 +1504,7 @@ export class SignaturesService {
       status: request.status,
       // Tamper evidence: the chain check over this request's events, and what
       // sealed artifacts exist for the completed request.
-      auditIntegrity: this.auditIntegrity(request.events),
+      auditIntegrity: this.auditIntegrity(request.events, request),
       artifacts: request.completedAt
         ? {
             ready: Boolean(request.sealedPdfSha256 || request.evidenceSha256),
@@ -2085,61 +2104,28 @@ export class SignaturesService {
   }
 
   /**
-   * Recomputes the chain over this request's chained events. Unchained legacy
+   * Recomputes the chain over this request's chained events and checks it
+   * against the anchor stored when the request was sealed. Unchained legacy
    * events (written before the chain existed) are counted, not failed.
    */
   private auditIntegrity(
-    events: Array<{
-      id: string;
-      requestId: string;
-      signerId: string | null;
-      type: string;
-      metadata: Prisma.JsonValue | null;
-      ipAddress: string | null;
-      userAgent: string | null;
-      createdAt: Date;
-      sequence: number | null;
-      prevHash: string | null;
-      rowHash: string | null;
-    }>,
+    events: EvidenceEventRow[],
+    anchor?: {
+      auditHeadHash?: string | null;
+      auditFingerprint?: string | null;
+      auditEventCount?: number | null;
+    } | null,
   ) {
-    const chained = events
-      .filter((event) => event.sequence !== null && event.rowHash !== null)
-      .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0));
-    const rows: AuditChainRow[] = chained.map((event) => ({
-      id: event.id,
-      requestId: event.requestId,
-      signerId: event.signerId,
-      type: event.type,
-      metadata: event.metadata ?? null,
-      ipAddress: event.ipAddress ?? null,
-      userAgent: event.userAgent ?? null,
-      createdAt: event.createdAt.toISOString(),
-      sequence: event.sequence as number,
-      prevHash: event.prevHash ?? null,
-      rowHash: event.rowHash,
-    }));
-    const chain = verifyEventChain(rows);
-    const legacyEvents = events.length - chained.length;
-    if (!chain.ok) {
-      return {
-        algorithm: 'SHA-256',
-        ok: false as const,
-        chainedEvents: chain.chainedEvents,
-        legacyEvents,
-        brokenAtSequence: chain.brokenAtSequence,
-      };
-    }
-    return {
-      algorithm: 'SHA-256',
-      ok: true as const,
-      chainedEvents: chain.chainedEvents,
-      legacyEvents,
-      headHash: chain.headHash,
-      fingerprint: auditFingerprint(
-        rows.map(({ prevHash: _prev, rowHash: _row, ...fields }) => fields),
-      ),
-    };
+    return buildAuditIntegrity(
+      events,
+      anchor
+        ? {
+            headHash: anchor.auditHeadHash ?? null,
+            fingerprint: anchor.auditFingerprint ?? null,
+            chainedEvents: anchor.auditEventCount ?? null,
+          }
+        : null,
+    );
   }
 
   private verificationSecret(): string {

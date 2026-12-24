@@ -6,7 +6,7 @@ import { CertificateStatus, DocumentStatus, Prisma, SignerRole } from '@prisma/c
 import { PrismaService } from '../../prisma/prisma.service';
 import { MinioService } from '../../storage/minio.service';
 import { decryptSecret, encryptSecret, sha256Hex } from '../../common/crypto';
-import { AuditChainRow, auditFingerprint, verifyEventChain } from './audit-chain';
+import { auditFingerprint, buildAuditIntegrity, chainedEventRows } from './audit-chain';
 import { createSelfSignedSealIdentity, saveSealedPdf, SealIdentity } from './pdf-seal';
 import { requiredSignerChecks, satisfiedMethods } from './signer-verification';
 
@@ -20,7 +20,6 @@ const CONTENT_BOTTOM = 72;
 
 const INK = rgb(0.06, 0.09, 0.16);
 const MUTED = rgb(0.42, 0.45, 0.5);
-const PRIMARY = rgb(0.059, 0.384, 0.996);
 const RULE = rgb(0.82, 0.84, 0.88);
 const SUCCESS = rgb(0.02, 0.47, 0.34);
 const DANGER = rgb(0.72, 0.11, 0.11);
@@ -298,7 +297,22 @@ export class DocumentSealService {
    * it is a PDF) and a sealed audit certificate. Stores both in object storage
    * and records their hashes on the request for the public verify page.
    */
+  /** In-process guard so concurrent completions share one sealing run. */
+  private readonly inFlight = new Map<string, Promise<FinalizeResult>>();
+
   async finalizeRequest(requestId: string): Promise<FinalizeResult> {
+    const running = this.inFlight.get(requestId);
+    if (running) return running;
+    const work = this.finalizeRequestOnce(requestId);
+    this.inFlight.set(requestId, work);
+    try {
+      return await work;
+    } finally {
+      if (this.inFlight.get(requestId) === work) this.inFlight.delete(requestId);
+    }
+  }
+
+  private async finalizeRequestOnce(requestId: string): Promise<FinalizeResult> {
     const request = await this.prisma.signingRequest.findUnique({
       where: { id: requestId },
       include: {
@@ -412,6 +426,16 @@ export class DocumentSealService {
         certificatePdfKey,
         evidenceSha256,
         finalizedAt,
+        // Anchor the chain the first time it verifies, so later edits or
+        // removed tail events cannot pass as intact. A re-seal after tampering
+        // keeps the original anchor on purpose.
+        ...(request.auditHeadHash === null && evidence.audit.ok && evidence.audit.headHash !== null
+          ? {
+              auditHeadHash: evidence.audit.headHash,
+              auditFingerprint: evidence.audit.fingerprint,
+              auditEventCount: evidence.audit.chainedEvents,
+            }
+          : {}),
       },
     });
 
@@ -536,23 +560,16 @@ export class DocumentSealService {
 
   /** Collects the facts both artifacts print, with the chain checked now. */
   private buildEvidence(request: FinalizePayload, finalizedAt: Date): SealEvidence {
-    const chainedRows: AuditChainRow[] = request.events
-      .filter((event) => event.sequence !== null && event.rowHash !== null)
-      .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0))
-      .map((event) => ({
-        id: event.id,
-        requestId: event.requestId,
-        signerId: event.signerId,
-        type: event.type,
-        metadata: event.metadata ?? null,
-        ipAddress: event.ipAddress ?? null,
-        userAgent: event.userAgent ?? null,
-        createdAt: event.createdAt.toISOString(),
-        sequence: event.sequence as number,
-        prevHash: event.prevHash ?? null,
-        rowHash: event.rowHash,
-      }));
-    const chain = verifyEventChain(chainedRows);
+    const rows = chainedEventRows(request.events);
+    const anchor = {
+      headHash: request.auditHeadHash ?? null,
+      fingerprint: request.auditFingerprint ?? null,
+      chainedEvents: request.auditEventCount ?? null,
+    };
+    const integrity = buildAuditIntegrity(request.events, anchor);
+    const fingerprint = integrity.ok
+      ? integrity.fingerprint
+      : auditFingerprint(rows.map(({ prevHash: _prev, rowHash: _row, ...fields }) => fields));
     const signerLabels = new Map(
       request.signers.map((signer) => [signer.id, signer.name ?? signer.email]),
     );
@@ -571,13 +588,11 @@ export class DocumentSealService {
       completedAt: request.completedAt,
       finalizedAt,
       audit: {
-        chainedEvents: chain.chainedEvents,
-        headHash: chain.ok ? chain.headHash : null,
-        legacyEvents: request.events.length - chainedRows.length,
-        ok: chain.ok,
-        fingerprint: auditFingerprint(
-          chainedRows.map(({ prevHash: _prev, rowHash: _row, ...fields }) => fields),
-        ),
+        chainedEvents: integrity.chainedEvents,
+        headHash: integrity.ok ? integrity.headHash : null,
+        legacyEvents: integrity.legacyEvents,
+        ok: integrity.ok,
+        fingerprint,
       },
       signers: request.signers.map((signer) => ({
         order: signer.orderIndex + 1,
@@ -615,7 +630,7 @@ export class DocumentSealService {
           drawn: Boolean(signature.imageKey),
         })),
       })),
-      events: chainedRows.map((row) => ({
+      events: rows.map((row) => ({
         sequence: row.sequence,
         type: row.type,
         at: new Date(row.createdAt),
@@ -726,9 +741,13 @@ export class DocumentSealService {
         'Identity check',
         signer.requiredChecks.length === 0
           ? 'None required'
-          : `${signer.requiredChecks.join(', ')} - passed${
-              signer.verifiedAt ? ` ${formatDate(signer.verifiedAt)}` : ''
-            }`,
+          : `${signer.requiredChecks
+              .map((check) =>
+                signer.satisfiedChecks.includes(check)
+                  ? `${check} (passed)`
+                  : `${check} (not verified)`,
+              )
+              .join(', ')}${signer.verifiedAt ? ` ${formatDate(signer.verifiedAt)}` : ''}`,
       );
       writer.keyValue(
         'Consent',
@@ -803,6 +822,5 @@ export class DocumentSealService {
     }
 
     writer.finish();
-    void PRIMARY;
   }
 }

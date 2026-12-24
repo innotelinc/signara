@@ -1,4 +1,4 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsString } from 'class-validator';
 import { Public } from '../../common/decorators';
@@ -16,6 +16,7 @@ export class VerifyController {
 
   @Public()
   @Post()
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Check whether a sealed document or certificate hash was produced by this deployment',
   })

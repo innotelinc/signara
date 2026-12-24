@@ -373,14 +373,18 @@ export function RequestPanel({
           )}
           {detail.auditIntegrity.ok
             ? 'Audit trail intact'
-            : `Audit trail mismatch at event #${detail.auditIntegrity.brokenAtSequence ?? '?'}`}
+            : detail.auditIntegrity.reason === 'anchor_mismatch'
+              ? 'Audit trail no longer matches the sealed copy'
+              : `Audit trail mismatch at event #${detail.auditIntegrity.brokenAtSequence ?? '?'}`}
         </p>
         <p className="mt-1 leading-relaxed">
           {detail.auditIntegrity.ok
             ? `${detail.auditIntegrity.chainedEvents} event(s) hash-chained with ${
                 detail.auditIntegrity.algorithm
               }.${detail.auditIntegrity.legacyEvents ? ` ${detail.auditIntegrity.legacyEvents} older event(s) predate the chain.` : ''}`
-            : 'A recorded event no longer matches its hash. Treat this record as suspect and review the audit events.'}
+            : detail.auditIntegrity.reason === 'anchor_mismatch'
+              ? 'The remaining events form a valid chain, but it does not match the head and fingerprint anchored when the document was sealed. Events were likely removed, added, or rewritten afterward. Treat this record as suspect.'
+              : 'A recorded event no longer matches its hash. Treat this record as suspect and review the audit events.'}
         </p>
         {detail.auditIntegrity.ok && detail.auditIntegrity.headHash && (
           <p className="mt-1 break-all font-mono text-[10px] opacity-80">

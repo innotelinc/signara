@@ -1,8 +1,10 @@
 import {
   AuditChainRow,
   auditFingerprint,
+  buildAuditIntegrity,
   canonicalJson,
   computeEventRowHash,
+  EvidenceEventRow,
   normalizeMetadataForChain,
   verifyEventChain,
 } from './audit-chain';
@@ -90,6 +92,65 @@ describe('signing audit chain', () => {
 
     const reordered = makeChain(3);
     expect(verifyEventChain([reordered[1], reordered[0], reordered[2]]).ok).toBe(false);
+  });
+
+  it('anchors the chain at sealing and flags truncation or a rewritten tail', () => {
+    const eventRows = (count: number): EvidenceEventRow[] =>
+      makeChain(count).map((row) => ({
+        id: row.id,
+        requestId: row.requestId,
+        signerId: row.signerId,
+        type: row.type,
+        metadata: row.metadata,
+        ipAddress: row.ipAddress,
+        userAgent: row.userAgent,
+        createdAt: new Date(row.createdAt),
+        sequence: row.sequence,
+        prevHash: row.prevHash,
+        rowHash: row.rowHash,
+      }));
+    const rows = eventRows(3);
+    const first = buildAuditIntegrity(rows);
+    if (!first.ok) throw new Error('expected an intact chain');
+    expect(first).toMatchObject({ ok: true, anchorChecked: false, chainedEvents: 3 });
+
+    const anchor = {
+      headHash: first.headHash,
+      fingerprint: first.fingerprint,
+      chainedEvents: 3,
+    };
+    expect(buildAuditIntegrity(rows, anchor)).toMatchObject({
+      ok: true,
+      anchorChecked: true,
+      chainedEvents: 3,
+    });
+
+    // Removing the newest event leaves a valid prefix chain that must still fail.
+    expect(buildAuditIntegrity(rows.slice(0, 2), anchor)).toMatchObject({
+      ok: false,
+      reason: 'anchor_mismatch',
+      chainedEvents: 2,
+    });
+
+    // Clearing the sequence on the tail hides it as a legacy row; same verdict.
+    const legacyTail = rows.map((row, index) =>
+      index === 2 ? { ...row, sequence: null, prevHash: null, rowHash: null } : row,
+    );
+    expect(buildAuditIntegrity(legacyTail, anchor)).toMatchObject({
+      ok: false,
+      reason: 'anchor_mismatch',
+      chainedEvents: 2,
+      legacyEvents: 1,
+    });
+
+    const tampered = rows.map((row, index) =>
+      index === 1 ? { ...row, metadata: { event: 999 } } : row,
+    );
+    expect(buildAuditIntegrity(tampered, anchor)).toMatchObject({
+      ok: false,
+      reason: 'broken_link',
+      brokenAtSequence: 2,
+    });
   });
 
   it('fingerprints the same events identically across key orders', () => {

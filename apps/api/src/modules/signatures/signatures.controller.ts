@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { SigningMode, SignerRole, SignatureType } from '@prisma/client';
@@ -214,6 +225,7 @@ export class SignaturesController {
   }
 
   @Post('requests/:id/finalize')
+  @HttpCode(HttpStatus.OK)
   @TenantRequired()
   @Permissions('signing.send')
   @ApiOperation({ summary: 'Seal a completed request signed copy and audit certificate' })
@@ -297,6 +309,7 @@ export class SignaturesController {
 
   @Public()
   @Post('public/:token/verification/email-code')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Email a signer a one-time verification code' })
   requestEmailCode(@Param('token') token: string) {
     return this.signatures.requestEmailCode(token);
@@ -304,6 +317,7 @@ export class SignaturesController {
 
   @Public()
   @Post('public/:token/verification/email-code/verify')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify the emailed one-time code' })
   verifyEmailCode(@Param('token') token: string, @Body() dto: VerifyCodeDto, @Req() req: Request) {
     return this.signatures.verifyEmailCode(token, dto.code, this.ctx(req));
@@ -311,6 +325,7 @@ export class SignaturesController {
 
   @Public()
   @Post('public/:token/verification/access-code/verify')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify the access code a sender handed over' })
   verifyAccessCode(@Param('token') token: string, @Body() dto: VerifyCodeDto, @Req() req: Request) {
     return this.signatures.verifyAccessCode(token, dto.code, this.ctx(req));

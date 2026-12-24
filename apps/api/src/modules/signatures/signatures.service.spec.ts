@@ -108,7 +108,7 @@ describe('SignaturesService', () => {
     prismaMock.templateField.findMany.mockReset().mockResolvedValue([]);
     prismaMock.signatureEvent.findFirst.mockReset().mockResolvedValue(null);
     prismaMock.signatureEvent.findMany.mockReset().mockResolvedValue([]);
-    prismaMock.signerCheck.update.mockReset().mockResolvedValue({});
+    prismaMock.signerCheck.update.mockReset().mockResolvedValue({ accessCodeAttempts: 1 });
     prismaMock.signer.findMany.mockReset().mockResolvedValue([]);
     mailerMock.sendSignerCodeMail.mockReset().mockResolvedValue(true);
     sealMock.finalizeRequest.mockReset().mockResolvedValue({
@@ -1143,7 +1143,7 @@ describe('SignaturesService', () => {
       prevHash: null,
       rowHash,
     });
-    const completedRequest = (events: unknown[]) => ({
+    const completedRequest = (events: unknown[], over: Record<string, unknown> = {}) => ({
       id: 'req-1',
       organizationId: 'org-1',
       mode: SigningMode.SEQUENTIAL,
@@ -1161,6 +1161,7 @@ describe('SignaturesService', () => {
       signers: [],
       events,
       fields: [],
+      ...over,
     });
 
     it('reports an intact hash chain, its fingerprint and sealed artifacts', async () => {
@@ -1225,9 +1226,40 @@ describe('SignaturesService', () => {
       expect(report.auditIntegrity).toMatchObject({
         algorithm: 'SHA-256',
         ok: false,
+        reason: 'broken_link',
         chainedEvents: 1,
         legacyEvents: 0,
         brokenAtSequence: 1,
+      });
+    });
+
+    it('flags a valid but shortened chain that no longer matches the sealed anchor', async () => {
+      const rowHash = computeEventRowHash(null, {
+        id: 'ev-1',
+        requestId: 'req-1',
+        signerId: 'sgn-1',
+        type: 'CREATED',
+        metadata: { createdBy: 'dana@signara.local' },
+        ipAddress: null,
+        userAgent: null,
+        createdAt: createdAt.toISOString(),
+        sequence: 1,
+      });
+      prismaMock.signingRequest.findFirst.mockResolvedValue(
+        completedRequest([chainEvent({ createdBy: 'dana@signara.local' }, rowHash)], {
+          auditHeadHash: '0'.repeat(64),
+          auditFingerprint: '1'.repeat(64),
+          auditEventCount: 2,
+        }),
+      );
+
+      const report = await service.evidenceReport(user, 'req-1');
+      expect(report.auditIntegrity).toMatchObject({
+        algorithm: 'SHA-256',
+        ok: false,
+        reason: 'anchor_mismatch',
+        chainedEvents: 1,
+        legacyEvents: 0,
       });
     });
   });
@@ -1335,6 +1367,18 @@ describe('SignaturesService', () => {
       expect(prismaMock.signatureEvent.create).not.toHaveBeenCalled();
     });
 
+    it('never gates a carbon-copy recipient behind signer checks', async () => {
+      prismaMock.signer.findUnique.mockResolvedValue({
+        ...signerWithCheck(checkRow({ accessCodeHash: 'scrypt$salt$hash' })),
+        role: SignerRole.CC,
+      });
+
+      const session = await service.publicSession('sgn_token_one', {});
+
+      expect(session.verification).toMatchObject({ required: [], satisfied: [], verified: true });
+      expect(session.document.downloadUrl).toBe('https://minio.test/document.pdf');
+    });
+
     it('opens the session once the required check is satisfied', async () => {
       prismaMock.signer.findUnique.mockResolvedValue(
         signerWithCheck(
@@ -1385,7 +1429,8 @@ describe('SignaturesService', () => {
       );
       expect(prismaMock.signerCheck.update).toHaveBeenCalledWith({
         where: { signerId: 's-1' },
-        data: expect.objectContaining({ accessCodeAttempts: 1, accessCodeLockedUntil: null }),
+        data: { accessCodeAttempts: { increment: 1 } },
+        select: { accessCodeAttempts: true },
       });
       prismaMock.signerCheck.update.mockClear();
 
@@ -1404,6 +1449,28 @@ describe('SignaturesService', () => {
           metadata: expect.objectContaining({ method: 'access_code' }),
         }),
       });
+    });
+
+    it('locks the access code on the fifth wrong attempt regardless of prior state', async () => {
+      prismaMock.signer.findUnique.mockResolvedValue(
+        signerWithCheck(checkRow({ accessCodeHash: hashAccessCode('AB12-CD') })),
+      );
+      prismaMock.signerCheck.update
+        .mockResolvedValueOnce({ accessCodeAttempts: 5 })
+        .mockResolvedValueOnce({});
+
+      await expect(service.verifyAccessCode('sgn_token_one', 'WRONG1', {})).rejects.toThrow(
+        'try again in 15 minutes',
+      );
+
+      expect(prismaMock.signerCheck.update).toHaveBeenLastCalledWith({
+        where: { signerId: 's-1' },
+        data: expect.objectContaining({
+          accessCodeAttempts: 0,
+          accessCodeLockedUntil: expect.any(Date),
+        }),
+      });
+      expect(prismaMock.signatureEvent.create).not.toHaveBeenCalled();
     });
 
     it('emails a one-time code, throttles resends and verifies the code', async () => {
@@ -1559,7 +1626,12 @@ describe('SignaturesService', () => {
       });
       expect(prismaMock.signerCheck.update).toHaveBeenCalledWith({
         where: { signerId: 's-1' },
-        data: expect.objectContaining({ verifiedAt: null, verifiedMethod: null }),
+        data: expect.objectContaining({
+          verifiedAt: null,
+          verifiedMethod: null,
+          accessCodeAttempts: 0,
+          accessCodeLockedUntil: null,
+        }),
       });
       expect(queueMock.add).toHaveBeenCalledWith(
         'send-signing-invite',
@@ -1636,6 +1708,14 @@ describe('SignaturesService', () => {
             orderIndex: 1,
             check: { accessCodeHash: 'scrypt$a$b', requireEmailCode: true },
           },
+          {
+            id: 's-3',
+            email: 'cc@x.io',
+            name: 'Copy',
+            role: SignerRole.CC,
+            orderIndex: 2,
+            check: { accessCodeHash: 'scrypt$c$d', requireEmailCode: true },
+          },
         ],
         fields: [
           {
@@ -1663,6 +1743,7 @@ describe('SignaturesService', () => {
         signers: [
           { id: 'n-1', orderIndex: 0, status: SignerStatus.INVITED },
           { id: 'n-2', orderIndex: 1, status: SignerStatus.PENDING },
+          { id: 'n-3', orderIndex: 2, status: SignerStatus.PENDING },
         ],
       });
       prismaMock.signingRequest.findUniqueOrThrow.mockResolvedValue({ id: 'req-2', signers: [] });
@@ -1690,6 +1771,9 @@ describe('SignaturesService', () => {
         status: SignerStatus.PENDING,
         check: { create: { accessCodeHash: 'scrypt$a$b', requireEmailCode: true } },
       });
+      // Carbon-copy recipients never sign, so their copied check is dropped.
+      expect(created.signers.create[2]).toMatchObject({ email: 'cc@x.io', role: SignerRole.CC });
+      expect(created.signers.create[2].check).toBeUndefined();
       expect(prismaMock.requestField.createMany).toHaveBeenCalledWith({
         data: [expect.objectContaining({ requestId: 'req-2', signerId: 'n-1' })],
       });

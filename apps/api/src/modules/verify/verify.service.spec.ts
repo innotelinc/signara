@@ -107,6 +107,48 @@ describe('VerifyService', () => {
     });
   });
 
+  it('fails the chain when the events no longer match the anchor sealed earlier', async () => {
+    const hash = 'f'.repeat(64);
+    const event = {
+      id: 'ev-1',
+      requestId: 'req-3',
+      signerId: null,
+      type: 'CREATED',
+      metadata: { by: 'sender' },
+      ipAddress: null,
+      userAgent: null,
+      createdAt: new Date('2026-12-24T10:00:00.000Z'),
+      sequence: 1,
+      prevHash: null,
+      rowHash: '',
+    };
+    const { prevHash: _prev, rowHash: _row, ...fields } = event;
+    event.rowHash = computeEventRowHash(null, {
+      ...fields,
+      createdAt: event.createdAt.toISOString(),
+    });
+    prismaMock.signingRequest.findFirst.mockResolvedValue({
+      id: 'req-3',
+      title: 'NDA',
+      sealedPdfSha256: hash,
+      evidenceSha256: null,
+      status: 'COMPLETED',
+      completedAt: new Date(),
+      auditHeadHash: '0'.repeat(64),
+      auditFingerprint: '1'.repeat(64),
+      auditEventCount: 2,
+      document: { title: 'NDA', checksumSha256: 'c'.repeat(64) },
+      signers: [{ role: 'SIGNER' }],
+      events: [event],
+    });
+
+    const result = await service.verifyHash(hash);
+    expect(result).toMatchObject({
+      match: true,
+      auditChain: { ok: false, chainedEvents: 1, headHash: null },
+    });
+  });
+
   it('reports no match for an unknown hash', async () => {
     prismaMock.signingRequest.findFirst.mockResolvedValue(null);
     expect(await service.verifyHash('1'.repeat(64))).toEqual({ match: false });

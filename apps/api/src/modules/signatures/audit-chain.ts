@@ -117,3 +117,121 @@ export function verifyEventChain(rows: AuditChainRow[]): AuditChainCheck {
 export function auditFingerprint(rows: ChainedEventFields[]): string {
   return createHash('sha256').update(canonicalJson(rows)).digest('hex');
 }
+
+/** A SignatureEvent row as Prisma returns it, including unchained legacy rows. */
+export interface EvidenceEventRow {
+  id: string;
+  requestId: string;
+  signerId: string | null;
+  type: string;
+  metadata: unknown;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: Date;
+  sequence: number | null;
+  prevHash: string | null;
+  rowHash: string | null;
+}
+
+/** Anchor stored on the request the first time it was sealed. */
+export interface ChainAnchor {
+  headHash: string | null;
+  fingerprint: string | null;
+  chainedEvents: number | null;
+}
+
+export type AuditIntegrity =
+  | {
+      algorithm: 'SHA-256';
+      ok: true;
+      chainedEvents: number;
+      legacyEvents: number;
+      headHash: string | null;
+      fingerprint: string;
+      /** Whether a sealed anchor existed and matched the recomputed chain. */
+      anchorChecked: boolean;
+    }
+  | {
+      algorithm: 'SHA-256';
+      ok: false;
+      chainedEvents: number;
+      legacyEvents: number;
+      /** `broken_link`: a row fails its hash or order. `anchor_mismatch`: the
+       *  remaining chain no longer matches the head/fingerprint sealed earlier. */
+      reason: 'broken_link' | 'anchor_mismatch';
+      brokenAtSequence?: number;
+    };
+
+/** The chained rows in sequence order; unchained legacy rows are left out. */
+export function chainedEventRows(events: EvidenceEventRow[]): AuditChainRow[] {
+  return events
+    .filter((event) => event.sequence !== null && event.rowHash !== null)
+    .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0))
+    .map((event) => ({
+      id: event.id,
+      requestId: event.requestId,
+      signerId: event.signerId,
+      type: event.type,
+      metadata: event.metadata ?? null,
+      ipAddress: event.ipAddress ?? null,
+      userAgent: event.userAgent ?? null,
+      createdAt: event.createdAt.toISOString(),
+      sequence: event.sequence as number,
+      prevHash: event.prevHash ?? null,
+      rowHash: event.rowHash,
+    }));
+}
+
+/**
+ * Recomputes a request's chain and, when the request was already sealed, checks
+ * it against the anchor recorded then. Without the anchor check, deleting the
+ * tail events (or clearing their sequence) would still verify as intact.
+ */
+export function buildAuditIntegrity(
+  events: EvidenceEventRow[],
+  anchor?: ChainAnchor | null,
+): AuditIntegrity {
+  const rows = chainedEventRows(events);
+  const legacyEvents = events.length - rows.length;
+  const chain = verifyEventChain(rows);
+  if (!chain.ok) {
+    return {
+      algorithm: 'SHA-256',
+      ok: false,
+      reason: 'broken_link',
+      chainedEvents: chain.chainedEvents,
+      legacyEvents,
+      brokenAtSequence: chain.brokenAtSequence,
+    };
+  }
+
+  const fingerprint = auditFingerprint(
+    rows.map(({ prevHash: _prev, rowHash: _row, ...fields }) => fields),
+  );
+  const anchorChecked = Boolean(anchor && anchor.headHash !== null && anchor.fingerprint !== null);
+  if (
+    anchorChecked &&
+    anchor &&
+    (anchor.headHash !== chain.headHash ||
+      anchor.fingerprint !== fingerprint ||
+      (anchor.chainedEvents !== null && anchor.chainedEvents !== chain.chainedEvents))
+  ) {
+    return {
+      algorithm: 'SHA-256',
+      ok: false,
+      reason: 'anchor_mismatch',
+      chainedEvents: chain.chainedEvents,
+      legacyEvents,
+    };
+  }
+
+  return {
+    algorithm: 'SHA-256',
+    ok: true,
+    chainedEvents: chain.chainedEvents,
+    legacyEvents,
+    headHash: chain.headHash,
+    fingerprint,
+    anchorChecked,
+  };
+}

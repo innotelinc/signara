@@ -572,6 +572,12 @@ model SigningRequest {
   certificatePdfKey  String?
   evidenceSha256     String?
   finalizedAt        DateTime?
+  // The chain head, fingerprint and event count anchored when the request was
+  // first sealed. Later chain checks compare against these so removing or
+  // rewriting events after sealing cannot pass as intact.
+  auditHeadHash   String?
+  auditFingerprint String?
+  auditEventCount Int?
 
   organization  Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   document      Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)

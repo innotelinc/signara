@@ -34,9 +34,7 @@ import { children, elementBytes, readTlv } from './der';
 // The seal is a CMS signature over the whole file, made with this install's
 // own key. Any PDF reader then shows whether the file was changed after it
 // was sealed. With the install's self-made certificate a reader reports the
-// signer's identity as unknown, but still reports the document as unchanged;
-// an organization that wants its name verified can supply a certificate from
-// a certificate authority instead (SEAL_P12_BASE64).
+// signer's identity as unknown, but still reports the document as unchanged.
 
 /** Shortens text to at most maxLength UTF-16 code units without splitting a character. */
 function truncateToWholeCharacters(value: string, maxLength: number): string {
@@ -146,10 +144,6 @@ function contextTag(tag: number, values: forge.asn1.Asn1[]) {
 
 function attribute(type: string, value: forge.asn1.Asn1) {
   return seq([oid(type), set([value])]);
-}
-
-function toBinary(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('binary');
 }
 
 function derOf(value: forge.asn1.Asn1): string {
@@ -593,21 +587,6 @@ export async function saveSealedPdf(
 export type GeneratedSealIdentity = SealIdentity & { certificatePem: string };
 
 /**
- * Whether a certificate can be read back. Sealing parses it, so one that
- * cannot be (an older install wrote a Thai name into its own certificate as
- * PrintableString) must be replaced rather than reused.
- */
-export function isReadableCertificatePem(pem: string): boolean {
-  try {
-    forge.pki.certificateFromPem(pem);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * A certificate made and signed by the install itself. It proves only that
  * the holder of this key sealed the file, which is what tamper evidence needs.
  */
@@ -680,43 +659,6 @@ export function createSelfSignedSealIdentity({
     certificateChainPem: [certificatePem],
     certificatePem,
     privateKeyPem,
-  };
-}
-
-/** Reads a PKCS#12 bundle (from a certificate authority) into an identity. */
-export function sealIdentityFromPkcs12(p12: Uint8Array, passphrase: string): SealIdentity {
-  const parsed = forge.pkcs12.pkcs12FromAsn1(asn1.fromDer(toBinary(p12)), false, passphrase);
-  const keyBag =
-    parsed.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[
-      forge.pki.oids.pkcs8ShroudedKeyBag
-    ]?.[0] ?? parsed.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag]?.[0];
-  const certificates = (
-    parsed.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []
-  )
-    .map((bag) => bag.cert)
-    .filter((cert): cert is forge.pki.Certificate => Boolean(cert));
-  const privateKey = keyBag?.key as forge.pki.rsa.PrivateKey | undefined;
-
-  if (!privateKey || certificates.length === 0) {
-    throw new PdfSealError('SEAL_P12_BASE64 must hold one private key and its certificate.');
-  }
-
-  const matching = certificates.find((certificate) => {
-    const publicKey = certificate.publicKey as forge.pki.rsa.PublicKey;
-
-    return publicKey.n.compareTo(privateKey.n) === 0 && publicKey.e.compareTo(privateKey.e) === 0;
-  });
-
-  if (!matching) {
-    throw new PdfSealError('No certificate in SEAL_P12_BASE64 matches its private key.');
-  }
-
-  return {
-    certificateChainPem: [
-      matching,
-      ...certificates.filter((certificate) => certificate !== matching),
-    ].map((certificate) => forge.pki.certificateToPem(certificate)),
-    privateKeyPem: forge.pki.privateKeyToPem(privateKey),
   };
 }
 

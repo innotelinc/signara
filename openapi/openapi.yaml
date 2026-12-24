@@ -2438,6 +2438,17 @@ components:
         headHash: { type: string, nullable: true }
         fingerprint: { type: string, description: SHA-256 over all chained events in order }
         brokenAtSequence: { type: integer, description: First sequence that fails verification }
+        reason:
+          type: string
+          enum: [broken_link, anchor_mismatch]
+          description: >-
+            Why the chain failed. `broken_link` means an event no longer matches its hash or order;
+            `anchor_mismatch` means the chain still links but no longer matches the head, fingerprint
+            and event count stored when the request was first sealed (for example, events were
+            removed or rewritten afterward).
+        anchorChecked:
+          type: boolean
+          description: Whether the chain was compared with the anchor stored at sealing.
     SignerVerificationInput:
       type: object
       required: [code]

@@ -4,6 +4,7 @@
  */
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe, Logger, VersioningType } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
@@ -27,9 +28,13 @@ async function bootstrap() {
   // posture, not a runtime error to discover from the first forged token.
   assertSecretPosture();
 
-  const app = await NestFactory.create(AppModule, { bufferLogs: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: false });
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
+
+  // A drawn signature arrives as a PNG data URL (up to 512 KB, about 700 KB
+  // encoded), which is larger than Express's 100 KB JSON default.
+  app.useBodyParser('json', { limit: '1mb' });
 
   // --- Security middleware -------------------------------------------------
   app.use(
