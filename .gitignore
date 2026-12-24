@@ -1,58 +1,29 @@
+# OS
+.DS_Store
+
 # Dependencies
 node_modules/
-.pnp
-.pnp.js
 
-# Build output
-dist/
-build/
+# Next.js
 .next/
-out/
-coverage/
-*.tsbuildinfo
+dist/
 
-# The SMTP submission password is a deployment file, not a repository file.
-# `docker compose` mounts ./infra/secrets/smtp_password into alertmanager and the
-# api; infra/secrets/README.md says how to create it. Ignored so a `git add -A`
-# on this checkout cannot commit a live credential.
-infra/secrets/*
-!infra/secrets/README.md
-
-# Environment & secrets
+# Environment
 .env
 .env.*
 !.env.example
-*.pem
-*.key
 
-# Logs
-logs/
-*.log
-npm-debug.log*
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
 
-# Prisma
-packages/database/prisma/*.db
+# Local development data (filesystem storage, captured emails)
+.data/
 
-# OS / editor
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
-*.swp
-
-# Test artifacts
-playwright-report/
+# Playwright
 test-results/
+playwright-report/
 
-# Docker volumes (if mounted into the repo)
-.pgdata/
-.minio/
-.redis/
-# Python
-__pycache__/
-*.py[cod]
+# Claude Code
+.claude/
 
-# Cerulean Vault token copies (data/vault/token/<product>.token) — live credentials.
-data/vault/token/
-data/vault/init/
-data/vault/file/
