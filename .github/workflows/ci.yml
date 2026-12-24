@@ -1,79 +1,168 @@
 name: CI
 
 on:
-  pull_request:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+env:
+  NODE_VERSION: 22
 
 jobs:
-  check:
-    name: Typecheck, lint, unit tests, build
+  lint-typecheck-test:
+    name: Lint · Typecheck · Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      # Poppler's pdfsig, so the seal tests check signatures the way a PDF
-      # reader does instead of skipping that part.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
-      - run: npm test
-      # With nothing configured, as on a first deployment whose database
-      # has not been connected yet: the build must not need any of it.
-      - run: npm run build
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
-      # The functions that draw PDFs must ship the fonts they read, and not
-      # the whole repository (issue #108).
-      - run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-function-traces.ts
+          fetch-depth: 0
 
-  e2e:
-    name: End-to-end test
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Generate Prisma client
+        run: npm run db:generate
+        env:
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara
+
+      - name: Commit message policy
+        run: bash scripts/check-commit-messages.sh
+
+      # A history rewrite renumbers every SHA, so a cited commit can go dead
+      # without anyone touching the line that cites it. Keep every backticked
+      # commit reference in the tree resolvable.
+      - name: Commit citation policy
+        run: bash scripts/check-refs.sh
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The public signing room calls the API cross-origin, so the CORS
+      # allowlist must keep covering every origin the web app is served from
+      # (WEB_URL/APP_URL, their apex domain, and localhost). These specs fail
+      # if the allowlist is ever reduced back to a single hard-coded origin.
+      - name: CORS allowlist regression guard
+        run: npm run test -w @signara/api -- configuration.spec.ts
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Validate Prisma schema + migration drift
+        run: npx -w @signara/database prisma validate
+        env:
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara?schema=public
+
+      - name: Validate OpenAPI specification
+        run: |
+          npx -y @redocly/cli lint openapi/openapi.yaml
+
+  docker-compose-validation:
+    name: Compose config validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create CI environment file
+        run: cp .env.example .env
+      - name: Validate dev compose
+        run: docker compose -f docker-compose.dev.yml config --quiet
+      - name: Validate prod compose
+        run: docker compose -f docker-compose.prod.yml config --quiet
+
+  e2e-smoke:
+    name: API smoke test (against a disposable stack)
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:16-alpine
         env:
-          POSTGRES_USER: signudoc
-          POSTGRES_PASSWORD: signudoc
-          POSTGRES_DB: signudoc_e2e
-        ports:
-          - 5432:5432
+          POSTGRES_USER: signara
+          POSTGRES_PASSWORD: signara
+          POSTGRES_DB: signara
+        ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U signudoc -d signudoc_e2e"
+          --health-cmd "pg_isready -U signara"
           --health-interval 5s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      s3:
+        # MinIO no longer serves anonymous pulls from anywhere public — docker.io
+        # `minio/minio` is gone (404) and quay.io `minio/minio` answers 401 — and
+        # this repo has no registry credentials, so MinIO cannot be pulled in CI
+        # at all. The API needs only *an* S3-compatible endpoint: `MinioService`
+        # probes the bucket and creates it at boot, and the smoke steps never
+        # store an object. LocalStack's S3 is public and free, so it is the
+        # fixture here. (Production still runs MinIO; this is a CI stand-in, not
+        # a change to what the stack deploys.)
+        image: localstack/localstack:4
+        env:
+          SERVICES: s3
+          DEFAULT_REGION: us-east-1
+          EAGER_SERVICE_LOADING: "1"
+        ports: ["9000:4566"]
+        options: >-
+          --health-cmd "curl -f http://localhost:4566/_localstack/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - run: npm ci
-      # The tests that need a real Postgres: the rate limit statement and
-      # the cleanup job's lock.
-      - run: npm run test:db
+      - run: npm ci --no-audit --no-fund
+      - name: Generate Prisma client
+        run: npm run db:generate
         env:
-          E2E_DATABASE_URL: postgres://signudoc:signudoc@127.0.0.1:5432/signudoc_e2e
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run test:e2e
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara?schema=public
+      - name: Migrate
+        run: npm run db:migrate
         env:
-          E2E_DATABASE_URL: postgres://signudoc:signudoc@127.0.0.1:5432/signudoc_e2e
-      - uses: actions/upload-artifact@v6
-        if: failure()
-        with:
-          name: playwright-traces
-          path: test-results/
-          retention-days: 7
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara?schema=public
+      - name: Seed
+        run: npm run db:seed
+        env:
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara?schema=public
+      - name: Build API
+        run: npm run build -w @signara/api
+      - name: Boot API and hit /health, /ready, /api/v1/docs
+        run: |
+          node apps/api/dist/main.js &
+          API_PID=$!
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/health && break || sleep 2
+          done
+          curl -fsS http://localhost:8000/ready
+          curl -fsS -o /dev/null -w "%{http_code} docs\n" http://localhost:8000/api/v1/docs
+          kill $API_PID
+        env:
+          DATABASE_URL: postgresql://signara:signara@localhost:5432/signara?schema=public
+          REDIS_URL: redis://localhost:6379
+          S3_ENDPOINT: http://localhost:9000
+          S3_ACCESS_KEY: signara
+          S3_SECRET_KEY: signara-secret
+          S3_BUCKET: signara-documents
+          JWT_ACCESS_SECRET: ci-access-secret
+          JWT_REFRESH_SECRET: ci-refresh-secret
+          OIDC_JWKS_URL: https://dummy.invalid/jwks

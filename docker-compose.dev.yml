@@ -1,0 +1,402 @@
+# ==========================================================================
+# Signara — development stack
+# Usage: docker compose -f docker-compose.dev.yml up -d --build
+# ==========================================================================
+name: signara-dev
+
+x-logging-default: &logging-default
+  driver: json-file
+  options:
+    max-size: '20m'
+    max-file: '5'
+
+services:
+  # ------------------------------------------------------------- frontend ---
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${API_URL:-http://localhost:8010}
+        NEXT_PUBLIC_WEB_URL: ${WEB_URL:-http://localhost:3010}
+        # Local development is the one build allowed to inline loopback URLs;
+        # any other build (prod, CI) refuses them (see apps/web/Dockerfile).
+        NEXT_PUBLIC_ALLOW_LOOPBACK: 'true'
+    container_name: signara-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: ${API_URL:-http://localhost:8010}
+      NEXT_PUBLIC_WEB_URL: ${WEB_URL:-http://localhost:3010}
+    ports:
+      # Host 3010 (container 3000): the shared :3000 is the Signara prod frontend.
+      - '3010:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      # 127.0.0.1, not `localhost`: see the same note in docker-compose.prod.yml.
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/']
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    logging: *logging-default
+
+  # ------------------------------------------------------------------ api ---
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-signara}:${POSTGRES_PASSWORD:-signara}@postgres:5432/${POSTGRES_DB:-signara}?schema=public
+    command:
+      [
+        'node_modules/.bin/prisma',
+        'migrate',
+        'deploy',
+        '--schema',
+        'packages/database/prisma/schema.prisma',
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+    logging: *logging-default
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: signara-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      API_PORT: 8000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-signara}:${POSTGRES_PASSWORD:-signara}@postgres:5432/${POSTGRES_DB:-signara}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD:-signara}@redis:6379
+      S3_ENDPOINT: http://minio:9000
+      MEILISEARCH_HOST: http://meilisearch:7700
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-https://auth.signara.innotel.us/application/o/signara/jwks/}
+      OIDC_TOKEN_URL: ${OIDC_TOKEN_URL:-https://auth.signara.innotel.us/application/o/token/}
+      OIDC_USERINFO_URL: ${OIDC_USERINFO_URL:-https://auth.signara.innotel.us/application/o/userinfo/}
+    ports:
+      # Host 8010 (container 8000): the shared :8000 is the Signara prod API.
+      - '8010:8000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+    healthcheck:
+      # 127.0.0.1, not `localhost`: see the same note in docker-compose.prod.yml.
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8000/ready']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging: *logging-default
+
+  # ------------------------------------------------------------ postgres ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: signara-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-signara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-signara}
+      POSTGRES_DB: ${POSTGRES_DB:-signara}
+    ports:
+      # Host 5434 (container 5432): 5432/5433 belong to the prod stack / atheniq.
+      - '5434:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-signara}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    logging: *logging-default
+
+  # --------------------------------------------------------------- redis ---
+  redis:
+    image: redis:7-alpine
+    container_name: signara-redis
+    restart: unless-stopped
+    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD:-signara}', '--appendonly', 'yes']
+    ports:
+      # Host 6380 (container 6379): shared :6379 is the prod Redis.
+      - '6380:6379'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', '-a', '${REDIS_PASSWORD:-signara}', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging: *logging-default
+
+  # --------------------------------------------------------------- minio ---
+  minio:
+    # MinIO no longer serves anonymous pulls from anywhere public — docker.io
+    # `minio/minio` is gone (404) and quay.io `minio/minio` answers 401 — so this
+    # points at the estate's GHCR mirror of the maintained community CE build
+    # `pgsty/minio` (published by Capstone's release pipeline).
+    image: ${SIGNARA_MINIO_IMAGE:-ghcr.io/innotelinc/capstone/minio:RELEASE.2026-08-04T00-00-00Z}
+    container_name: signara-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-signara}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-signara-secret}
+      MINIO_PROMETHEUS_AUTH_TYPE: public
+    ports:
+      # Host 9005/9006 (container 9000/9001): :9000 is Authentik, :9001 is taken.
+      - '9005:9000'
+      - '9006:9001'
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging: *logging-default
+
+  # --------------------------------------------------------- meilisearch ---
+  meilisearch:
+    image: getmeili/meilisearch:v1.10
+    container_name: signara-meilisearch
+    restart: unless-stopped
+    environment:
+      MEILI_MASTER_KEY: ${MEILISEARCH_API_KEY:-signara-meili}
+      MEILI_ENV: development
+      MEILI_NO_ANALYTICS: 'true'
+    ports:
+      # Host 7701 (container 7700): shared :7700 is the prod Meilisearch.
+      - '7701:7700'
+    volumes:
+      - meilidata:/meili_data
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:7700/health']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging: *logging-default
+
+  # ------------------------------------------------------------ authentik ---
+  authentik-server:
+    profiles: ["authentik"]
+    image: ghcr.io/goauthentik/server:2024.8.1
+    container_name: signara-authentik
+    restart: unless-stopped
+    command: server
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-change-me-authentik}
+      AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_DB_PASSWORD:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_BOOTSTRAP_EMAIL: ${AUTHENTIK_BOOTSTRAP_EMAIL:-admin@signara.local}
+      AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:-change-me}
+    ports:
+      # Authentik web — bound off the default 9000 to avoid clashing with MinIO's
+      # API port in the local dev stack. Behind the proxy it lives at
+      # auth.signara.innotel.us (see infra/nginx).
+      - '9110:9000'
+      - '9443:9443'
+    volumes:
+      - ./cert:/certs:ro
+    depends_on:
+      authentik-db:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_started
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:9000/health/live/']
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *logging-default
+
+  authentik-worker:
+    profiles: ["authentik"]
+    image: ghcr.io/goauthentik/server:2024.8.1
+    container_name: signara-authentik-worker
+    restart: unless-stopped
+    command: worker
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-change-me-authentik}
+      AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_DB_PASSWORD:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_BOOTSTRAP_EMAIL: ${AUTHENTIK_BOOTSTRAP_EMAIL:-admin@signara.local}
+      AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:-change-me}
+    depends_on:
+      authentik-db:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_started
+    volumes:
+      - ./cert:/certs:ro
+    logging: *logging-default
+
+  authentik-db:
+    profiles: ["authentik"]
+    image: postgres:16-alpine
+    container_name: signara-authentik-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${AUTHENTIK_DB_PASSWORD:-authentik}
+      POSTGRES_DB: authentik
+    volumes:
+      - authentikdb:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U authentik']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging-default
+
+  authentik-redis:
+    profiles: ["authentik"]
+    image: redis:7-alpine
+    container_name: signara-authentik-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - authentikredis:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging-default
+
+  # --------------------------------------------------------- prometheus ---
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: signara-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROM_RETENTION:-30d}
+    volumes:
+      - ./infra/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/monitoring/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - promdata:/prometheus
+    ports:
+      # Host 9092 (container 9090): :9090 is Sabnzbd and :9091 Transmission
+      # (monarch media) — keep clear of both.
+      - '9092:9090'
+    depends_on:
+      - api
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:9090/-/healthy']
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    logging: *logging-default
+
+  # --------------------------------------------------------------- backup ---
+  backup:
+    build:
+      context: .
+      dockerfile: infra/backup/Dockerfile
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-signara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-signara}
+      POSTGRES_DB: ${POSTGRES_DB:-signara}
+      AUTHENTIK_POSTGRES_HOST: ${AUTHENTIK_POSTGRES_HOST:-}
+      AUTHENTIK_POSTGRES_USER: authentik
+      AUTHENTIK_POSTGRES_PASSWORD: ${AUTHENTIK_DB_PASSWORD:-}
+      AUTHENTIK_POSTGRES_DB: authentik
+      SOURCE_S3_ENDPOINT: http://minio:9000
+      SOURCE_S3_BUCKET: ${S3_BUCKET:-signara-documents}
+      SOURCE_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-signara}
+      SOURCE_S3_SECRET_KEY: ${S3_SECRET_KEY:-signara-secret}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-signara-backups}
+      BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
+      BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_ONCE: ${BACKUP_ONCE:-false}
+      BACKUP_RUN_ON_START: ${BACKUP_RUN_ON_START:-false}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_REQUIRE_REMOTE: ${BACKUP_REQUIRE_REMOTE:-false}
+      BACKUP_LOCAL_ADDRESSES: ${BACKUP_LOCAL_ADDRESSES:-}
+    volumes:
+      - ./infra/backup:/backup:ro
+      - backupcache:/backup-cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    logging: *logging-default
+
+  backup-metrics:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: ['python', '/metrics/backup_metrics.py']
+    volumes:
+      - backupcache:/backup-cache:ro
+      - ./infra/backup/backup_metrics.py:/metrics/backup_metrics.py:ro
+    expose:
+      - '9101'
+    depends_on:
+      - backup
+    logging: *logging-default
+
+  # ------------------------------------------------------- alertmanager ---
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: signara-alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      # Host 9094 (container 9093): keep off shared ranges.
+      - '9094:9093'
+    volumes:
+      - ./infra/monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertdata:/alertmanager
+    logging: *logging-default
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  meilidata:
+  authentikdb:
+  authentikredis:
+  promdata:
+  backupcache:
+  alertdata:

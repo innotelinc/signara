@@ -1,0 +1,25 @@
+name: us-english
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Dependency-free: the guard reads the tracked files with git.
+      - name: Guard rules
+        run: node --test scripts/check-us-english.test.mjs
+
+      - name: US English in tracked text
+        run: node scripts/check-us-english.mjs
