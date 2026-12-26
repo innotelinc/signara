@@ -89,10 +89,12 @@ Signara storage plane on the deployment host and the backup mirror on `.10` —
 were rebuilt from that change and verified live. The form that used to return
 nothing, `rclone lsf :s3:signara-backups/postgres`, now lists the dumps, and
 `rclone lsjson --stat` reports the prefix as `inode/directory`, which is what
-`--min-age` needs. `backup.sh` keeps the directory form (`$mirror/$prefix/`) not
-because it is required any more but because it is unambiguous against any S3
-store, fixed or not — and the same fix covers every other client that stats an
-object before reading it, which was the wider exposure.
+`--min-age` needs. `backup.sh` keeps the directory form (`$mirror/$prefix/`) for
+the database dump prefixes not because it is required any more but because it
+is unambiguous against any S3 store, fixed or not; the object archives are
+pruned as whole timestamped prefixes (see the 2026-12-26 incident below) — and
+the same fix covers every other client that stats an object before reading it,
+which was the wider exposure.
 
 **Incident, 2026-12-26: per-object mirror retention stripped documents out of
 recent archives.** rclone copies an archived object with the timestamp it had in
@@ -369,8 +371,11 @@ docker compose -f docker-compose.prod.yml -f docker-compose.override.prod.yml \
   exec backup rclone --config /dev/null --s3-provider Other \
   --s3-endpoint "$BACKUP_S3_ENDPOINT" --s3-access-key-id "$BACKUP_S3_ACCESS_KEY" \
   --s3-secret-access-key "$BACKUP_S3_SECRET_KEY" --s3-force-path-style \
-  delete --min-age 30d --dry-run ":s3:$BACKUP_S3_BUCKET/postgres/"
+  delete --min-age 31d --dry-run ":s3:$BACKUP_S3_BUCKET/postgres/"
 ```
+
+31 days is the default 30-day retention plus one, matching the local cache's
+`find -mtime +30`.
 
 4. Confirm the mirror actually holds the archive before trusting it, then run
    `scripts/restore-drill.sh` against a dump fetched from that store — the point

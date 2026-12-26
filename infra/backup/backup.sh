@@ -233,8 +233,11 @@ if [[ -n "${BACKUP_S3_ENDPOINT:-}" || -n "${BACKUP_S3_ACCESS_KEY:-}" || -n "${BA
   # The cutoff matches the local cache's `find -mtime +N`: a directory is dropped
   # only after N+1 full days, so both copies lose the same archive.
   cutoff="$(date -u -d "@$(( $(date +%s) - (RETENTION_DAYS + 1) * 86400 ))" +%Y%m%dT%H%M%SZ)"
-  archive_prefixes="$(rclone "${mirror_flags[@]}" lsf -R --files-only "$mirror/minio/" 2>/dev/null \
-    | awk -F/ 'NF > 1 { print $1 }' | sort -u || true)"
+  if ! archive_prefixes="$(rclone "${mirror_flags[@]}" lsf -R --files-only "$mirror/minio/" \
+    | awk -F/ 'NF > 1 { print $1 }' | sort -u)"; then
+    archive_prefixes=""
+    log "WARNING: could not list mirrored archives for retention; prune skipped"
+  fi
   while IFS= read -r archive; do
     [[ "$archive" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
     [[ "$archive" < "$cutoff" ]] || continue
