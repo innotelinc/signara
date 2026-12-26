@@ -44,6 +44,7 @@ const PERMISSIONS: Array<{ code: string; description: string; category: string }
   { code: 'signing.send', description: 'Create and send signing requests', category: 'signing' },
   { code: 'signing.read', description: 'View signing requests and events', category: 'signing' },
   { code: 'signing.cancel', description: 'Cancel or void signing requests', category: 'signing' },
+  { code: 'signing.delete', description: 'Delete completed signing requests of soft-deleted documents', category: 'signing' },
   { code: 'signing.remind', description: 'Send reminders to signers', category: 'signing' },
   { code: 'signing.certificateSign', description: 'Apply a certificate-backed signature', category: 'signing' },
   // Certificates
@@ -82,6 +83,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'signing.send',
     'signing.read',
     'signing.cancel',
+    'signing.delete',
     'signing.remind',
     'signing.certificateSign',
     'certificates.read',

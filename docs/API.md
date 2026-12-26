@@ -111,6 +111,21 @@ curl https://api.signara.innotel.us/api/v1/signatures/requests/<uuid>/evidence \
   -H "Authorization: Bearer $TOKEN"
 ```
 
+### Delete a completed request for a soft-deleted document
+
+`DELETE /signatures/requests/<uuid>` requires `signing.delete` (Manager and
+above). It succeeds only when the request is `COMPLETED` and its document has
+already been soft-deleted. Signers, signatures, events, fields and workflow
+rules are removed with the request; sealed artifacts stay in object storage, and
+the deletion is recorded in the audit log. After an upgrade, run the RBAC seed
+(`npm run db:seed:rbac -w @signara/database`) to grant the new permission to
+the Manager, Administrator, and Owner roles.
+
+```bash
+curl -X DELETE https://api.signara.innotel.us/api/v1/signatures/requests/<uuid> \
+  -H "Authorization: Bearer $TOKEN"
+```
+
 ### Download sealed copies and verify a file
 
 ```bash

@@ -698,6 +698,29 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SigningRequestDetail' }
         '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [signatures]
+      x-tenant-required: true
+      summary: Delete a completed signing request whose document is soft-deleted
+      description: >-
+        Requires the `signing.delete` permission (Manager and above). Allowed
+        only when the request is `COMPLETED` and its document has already been
+        soft-deleted. The request's signers, signatures, events, fields and
+        workflow rules are removed with it, and the deletion is written to the
+        audit log. Sealed artifacts stay in object storage; the public verify
+        lookup for them stops resolving. Upgrading deployments must run the
+        RBAC seed (`npm run db:seed:rbac`) to grant the new permission.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Request deleted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Success' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /signatures/requests/{id}/cancel:
     post:
       tags: [signatures]

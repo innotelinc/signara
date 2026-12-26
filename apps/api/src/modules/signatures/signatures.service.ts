@@ -13,6 +13,7 @@ import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  AuditOutcome,
   DocumentStatus,
   FieldType,
   Prisma,
@@ -1322,6 +1323,80 @@ export class SignaturesService {
     await this.recordEvent(id, canceledType, null, {
       reason,
       cancelledBy: user.email, // us-english-ignore: wire status value
+    });
+    return { success: true };
+  }
+
+  /**
+   * Removes a completed signing request whose document has been soft-deleted.
+   * The request's signers (with their checks), signatures, events, fields and
+   * workflow rules go with it through the schema's cascade rules. Sealed
+   * artifacts stay in object storage on purpose. Because the request's own
+   * history is removed, a summary is written to the audit log in the same
+   * transaction, so a deletion cannot commit without its audit row.
+   */
+  async deleteRequest(user: AuthenticatedUser, id: string) {
+    const orgId = user.org?.id;
+    if (!orgId) throw new ForbiddenException('No active tenant');
+    await this.prisma.$transaction(async (tx) => {
+      const request = await tx.signingRequest.findFirst({
+        where: { id, organizationId: orgId },
+        select: {
+          id: true,
+          documentId: true,
+          status: true,
+          sealedPdfKey: true,
+          sealedPdfSha256: true,
+          certificatePdfKey: true,
+          evidenceSha256: true,
+          auditHeadHash: true,
+          document: { select: { deletedAt: true } },
+          _count: { select: { signers: true, signatures: true, events: true, fields: true } },
+        },
+      });
+      if (!request) throw new NotFoundException('Signing request not found');
+      if (request.status !== DocumentStatus.COMPLETED) {
+        throw new ConflictException('Only a completed request can be deleted');
+      }
+      if (!request.document.deletedAt) {
+        throw new ConflictException('Soft-delete the document before deleting its signing request');
+      }
+
+      try {
+        await tx.signingRequest.delete({ where: { id: request.id } });
+      } catch (error) {
+        // Another delete won the race after this read.
+        if ((error as { code?: string }).code === 'P2025') {
+          throw new NotFoundException('Signing request not found');
+        }
+        throw error;
+      }
+      // The global AuditInterceptor also logs the HTTP DELETE. This row is the
+      // durable record of what the removed request contained.
+      await tx.auditLog.create({
+        data: {
+          organizationId: orgId,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: 'SIGNING_REQUEST_DELETED',
+          resourceType: 'signing_request',
+          resourceId: request.id,
+          outcome: AuditOutcome.SUCCESS,
+          metadata: {
+            documentId: request.documentId,
+            status: request.status,
+            sealedPdfKey: request.sealedPdfKey,
+            sealedPdfSha256: request.sealedPdfSha256,
+            certificatePdfKey: request.certificatePdfKey,
+            evidenceSha256: request.evidenceSha256,
+            auditHeadHash: request.auditHeadHash,
+            signers: request._count.signers,
+            signatures: request._count.signatures,
+            events: request._count.events,
+            fields: request._count.fields,
+          },
+        },
+      });
     });
     return { success: true };
   }

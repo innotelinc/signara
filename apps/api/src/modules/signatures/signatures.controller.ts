@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -163,6 +164,14 @@ export class SignaturesController {
   @ApiOperation({ summary: 'Get a signing request with events and signatures' })
   get(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.signatures.getRequest(user, id);
+  }
+
+  @Delete('requests/:id')
+  @TenantRequired()
+  @Permissions('signing.delete')
+  @ApiOperation({ summary: 'Delete a completed signing request whose document is soft-deleted' })
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.signatures.deleteRequest(user, id);
   }
 
   @Post('requests/:id/cancel')

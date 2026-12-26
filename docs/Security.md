@@ -190,7 +190,9 @@ Three layers, each answering a different question, in this order:
 
 - Every mutating request writes an `AuditLog` row (actor, org, action,
   resource, outcome, IP, UA, duration, `requestId`) via `AuditInterceptor`.
-- Signing events are append-only (`SignatureEvent`) with IP/UA/timestamps.
+- Signing events are append-only (`SignatureEvent`) with IP/UA/timestamps. The
+  only removal is the audited `signing.delete` cleanup of a completed request
+  whose document is soft-deleted; sealed artifacts stay in object storage.
 - Export: CSV limited to 50k rows; evidence reports include compliance
   statement (eIDAS Art. 25 / ESIGN 15 U.S.C. § 7001).
 - Audit rows are never updated by the API; retention configured at DB level.

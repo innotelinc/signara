@@ -33,6 +33,7 @@ describe('SignaturesService', () => {
       findFirst: jest.fn(),
       findMany: jest.fn(),
       update: jest.fn(),
+      delete: jest.fn(),
       count: jest.fn(),
     },
     signer: {
@@ -52,6 +53,7 @@ describe('SignaturesService', () => {
       update: jest.fn(),
       count: jest.fn(),
     },
+    auditLog: { create: jest.fn() },
     $executeRaw: jest.fn().mockResolvedValue(0),
     // Array form runs the queries; callback form runs the interactive
     // transaction against this same mock, so both call styles work.
@@ -73,6 +75,7 @@ describe('SignaturesService', () => {
     getBuffer: jest.fn().mockResolvedValue(Buffer.from('pdf-bytes')),
     getPresignedUrl: jest.fn().mockResolvedValue('https://minio.test/document.pdf'),
     put: jest.fn().mockResolvedValue({ key: 'stored' }),
+    delete: jest.fn().mockResolvedValue(undefined),
   } as unknown as MinioService;
   const mailerMock = {
     sendSignerCodeMail: jest.fn().mockResolvedValue(true),
@@ -1838,6 +1841,142 @@ describe('SignaturesService', () => {
         sha256: 'b'.repeat(64),
         fileName: 'Contract-certificate.pdf',
       });
+    });
+
+    it('deletes a completed request whose document is soft-deleted and audits it', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValueOnce({
+        id: 'req-1',
+        documentId: 'doc-1',
+        status: DocumentStatus.COMPLETED,
+        sealedPdfKey: 'org-1/signed/req-1.pdf',
+        sealedPdfSha256: 'a'.repeat(64),
+        certificatePdfKey: 'org-1/certificates/req-1.pdf',
+        evidenceSha256: 'b'.repeat(64),
+        auditHeadHash: 'c'.repeat(64),
+        document: { deletedAt: new Date('2026-12-01T00:00:00Z') },
+        _count: { signers: 1, signatures: 1, events: 5, fields: 0 },
+      });
+      prismaMock.signingRequest.delete.mockResolvedValue({});
+      prismaMock.auditLog.create.mockResolvedValue({});
+
+      const result = await service.deleteRequest(user, 'req-1');
+
+      expect(result).toEqual({ success: true });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMock.signingRequest.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'req-1', organizationId: 'org-1' } }),
+      );
+      // Removing the request row cascades signers, signatures, events, fields
+      // and workflow rules.
+      expect(prismaMock.signingRequest.delete).toHaveBeenCalledWith({ where: { id: 'req-1' } });
+      expect(prismaMock.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          actorUserId: 'u-1',
+          actorEmail: 'owner@signara.local',
+          action: 'SIGNING_REQUEST_DELETED',
+          resourceType: 'signing_request',
+          resourceId: 'req-1',
+          outcome: 'SUCCESS',
+          metadata: expect.objectContaining({
+            documentId: 'doc-1',
+            sealedPdfKey: 'org-1/signed/req-1.pdf',
+            sealedPdfSha256: 'a'.repeat(64),
+            certificatePdfKey: 'org-1/certificates/req-1.pdf',
+            evidenceSha256: 'b'.repeat(64),
+            auditHeadHash: 'c'.repeat(64),
+            signers: 1,
+            signatures: 1,
+            events: 5,
+            fields: 0,
+          }),
+        }),
+      });
+      // Sealed artifacts stay in object storage.
+      expect(minioMock.delete).not.toHaveBeenCalled();
+    });
+
+    it('returns not found when a concurrent delete already removed the request', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValueOnce({
+        id: 'req-1',
+        documentId: 'doc-1',
+        status: DocumentStatus.COMPLETED,
+        sealedPdfKey: 'org-1/signed/req-1.pdf',
+        sealedPdfSha256: 'a'.repeat(64),
+        certificatePdfKey: 'org-1/certificates/req-1.pdf',
+        evidenceSha256: 'b'.repeat(64),
+        auditHeadHash: 'c'.repeat(64),
+        document: { deletedAt: new Date('2026-12-01T00:00:00Z') },
+        _count: { signers: 1, signatures: 1, events: 5, fields: 0 },
+      });
+      prismaMock.signingRequest.delete.mockRejectedValueOnce({ code: 'P2025' });
+
+      await expect(service.deleteRequest(user, 'req-1')).rejects.toThrow(
+        'Signing request not found',
+      );
+      expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('does not report success when the audit row cannot be written', async () => {
+      prismaMock.signingRequest.findFirst.mockResolvedValueOnce({
+        id: 'req-1',
+        documentId: 'doc-1',
+        status: DocumentStatus.COMPLETED,
+        sealedPdfKey: 'org-1/signed/req-1.pdf',
+        sealedPdfSha256: 'a'.repeat(64),
+        certificatePdfKey: 'org-1/certificates/req-1.pdf',
+        evidenceSha256: 'b'.repeat(64),
+        auditHeadHash: 'c'.repeat(64),
+        document: { deletedAt: new Date('2026-12-01T00:00:00Z') },
+        _count: { signers: 1, signatures: 1, events: 5, fields: 0 },
+      });
+      prismaMock.signingRequest.delete.mockResolvedValue({});
+      prismaMock.auditLog.create.mockRejectedValueOnce(new Error('audit write failed'));
+
+      await expect(service.deleteRequest(user, 'req-1')).rejects.toThrow('audit write failed');
+    });
+
+    it('refuses to delete an active request or one whose document is not soft-deleted', async () => {
+      prismaMock.signingRequest.findFirst.mockReset();
+      prismaMock.signingRequest.findFirst
+        .mockResolvedValueOnce({
+          id: 'req-1',
+          documentId: 'doc-1',
+          status: DocumentStatus.AWAITING_SIGNATURE,
+          sealedPdfSha256: null,
+          evidenceSha256: null,
+          document: { deletedAt: new Date() },
+          _count: { signers: 1, signatures: 0, events: 1, fields: 0 },
+        })
+        .mockResolvedValueOnce({
+          id: 'req-2',
+          documentId: 'doc-2',
+          status: DocumentStatus.COMPLETED,
+          sealedPdfSha256: 'a'.repeat(64),
+          evidenceSha256: 'b'.repeat(64),
+          document: { deletedAt: null },
+          _count: { signers: 1, signatures: 1, events: 5, fields: 0 },
+        })
+        .mockResolvedValueOnce(null);
+
+      await expect(service.deleteRequest(user, 'req-1')).rejects.toThrow(
+        'Only a completed request can be deleted',
+      );
+      await expect(service.deleteRequest(user, 'req-2')).rejects.toThrow(
+        'Soft-delete the document before deleting its signing request',
+      );
+      await expect(service.deleteRequest(user, 'req-3')).rejects.toThrow(
+        'Signing request not found',
+      );
+      expect(prismaMock.signingRequest.delete).not.toHaveBeenCalled();
+      expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses to delete a signing request without an active tenant', async () => {
+      await expect(service.deleteRequest({ ...user, org: undefined }, 'req-1')).rejects.toThrow(
+        'No active tenant',
+      );
+      expect(prismaMock.signingRequest.findFirst).not.toHaveBeenCalled();
     });
   });
 });

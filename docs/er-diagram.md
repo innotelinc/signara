@@ -87,6 +87,8 @@ erDiagram
 - `Plan.price* >= 0`, `Subscription.seats >= 1`, `Invoice.amountDue >= 0`
 - Partial unique index: at most one global `Setting` row per `key`
 - Functional index for case-insensitive pending-signer lookup
-- `AuditLog`/`SignatureEvent` are append-only by contract (guards at the API layer)
+- `AuditLog`/`SignatureEvent` are append-only by contract (guards at the API layer);
+  signing events are removed only by the audited `signing.delete` cleanup of a
+  completed request on a soft-deleted document
 
 See [docs/Deployment.md](Deployment.md) for backup/restore of this schema.
