@@ -219,20 +219,38 @@ if [[ -n "${BACKUP_S3_ENDPOINT:-}" || -n "${BACKUP_S3_ACCESS_KEY:-}" || -n "${BA
     rclone "${mirror_flags[@]}" copyto "$BACKUP_DIR/authentik-db-${TIMESTAMP}.dump" \
       "$mirror/authentik/authentik-db-${TIMESTAMP}.dump"
   fi
-  # Age is the object's own timestamp as the store reports it, which is when it
-  # was mirrored; `--leave-root` keeps the bucket prefixes themselves.
+  # Object archives are pruned as whole timestamped prefixes, not per object.
+  # rclone's `--min-age` compares each object's own timestamp, and an archived
+  # document keeps the timestamp it had in the source bucket: filtering by age
+  # deleted older documents out of recent archives and left the archive
+  # prefixes half-empty. An archive is only usable as a unit, so delete the
+  # whole `minio/<timestamp>/` prefix when the timestamp in its name is old.
   #
-  # The trailing `/` is deliberate, and was once load-bearing. onyx-objectstore
-  # answered **200 to a HEAD for a key prefix** (a prefix is a directory on
-  # disk, and the handler only stat'ed the path — it never required a regular
-  # file), so rclone took `bucket/postgres` for a file, refused `--min-age` on a
-  # single file and pruned nothing — silently, because each leg is `|| true`.
-  # That is how the mirror grew without bound while every run reported success.
-  # The store itself was fixed on 2026-09-20 (a prefix answers 404 now), and the
-  # directory form is kept because it means "everything under this prefix"
-  # without depending on which store is on the other end.
-  for prefix in minio postgres authentik; do
-    rclone "${mirror_flags[@]}" delete --min-age "${RETENTION_DAYS}d" "$mirror/$prefix/" || true
+  # List files recursively instead of with a delimiter: onyx-objectstore's
+  # delimiter listing returns only the first common prefix on this store, which
+  # would hide every archive but one.
+  #
+  # The cutoff matches the local cache's `find -mtime +N`: a directory is dropped
+  # only after N+1 full days, so both copies lose the same archive.
+  cutoff="$(date -u -d "@$(( $(date +%s) - (RETENTION_DAYS + 1) * 86400 ))" +%Y%m%dT%H%M%SZ)"
+  archive_prefixes="$(rclone "${mirror_flags[@]}" lsf -R --files-only "$mirror/minio/" 2>/dev/null \
+    | awk -F/ 'NF > 1 { print $1 }' | sort -u || true)"
+  while IFS= read -r archive; do
+    [[ "$archive" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    [[ "$archive" < "$cutoff" ]] || continue
+    rclone "${mirror_flags[@]}" purge "$mirror/minio/$archive" || true
+  done <<< "$archive_prefixes"
+
+  # Database dumps are single files named when they were written, so age
+  # filtering stays per file there. Use the same N+1 day cutoff as the local
+  # cache so the mirror and the cache drop the same dumps. The trailing `/` is
+  # deliberate: onyx-objectstore once answered 200 to a HEAD for a prefix, and
+  # rclone took a prefix for a file and pruned nothing; the directory form
+  # means "everything under this prefix" on any S3 store. `--leave-root` keeps
+  # the bucket prefixes themselves.
+  dump_age="$((RETENTION_DAYS + 1))d"
+  for prefix in postgres authentik; do
+    rclone "${mirror_flags[@]}" delete --min-age "$dump_age" "$mirror/$prefix/" || true
     rclone "${mirror_flags[@]}" rmdirs --leave-root "$mirror/$prefix/" || true
   done
   REMOTE_OK=true

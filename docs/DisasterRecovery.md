@@ -94,6 +94,19 @@ because it is required any more but because it is unambiguous against any S3
 store, fixed or not — and the same fix covers every other client that stats an
 object before reading it, which was the wider exposure.
 
+**Incident, 2026-12-26: per-object mirror retention stripped documents out of
+recent archives.** rclone copies an archived object with the timestamp it had in
+the source bucket, and the mirror reports that timestamp back. The old prune ran
+`rclone delete --min-age 30d` over `minio/`, which compares each object's own
+timestamp rather than the archive's: any document uploaded more than 30 days
+earlier was deleted from every archive that still held it, leaving the archive
+prefix half-empty. `backup.sh` now removes whole `minio/<timestamp>/` prefixes
+whose name is older than the retention window (the same N+1 full days as the
+local cache's `find -mtime +N`), and lists keys recursively because
+onyx-objectstore's delimiter listing returns only the first common prefix.
+Database dumps keep per-file age pruning with the same N+1 day cutoff so the
+mirror and the local cache drop the same files.
+
 **Off-host is decided by `signara_backup_mirror_offhost`, not by
 `remote_enabled`.** "A mirror is configured" and "the mirror is somewhere else"
 are different facts, and only the second survives losing the host — so the job
@@ -341,11 +354,13 @@ keeps its own credentials throughout.
 
 ### The mirror is not pruning (mirror grows without bound)
 
-The mirror has its own retention, applied per prefix at the end of `backup.sh`.
-If the backup log repeats `can't limit to single files when using filters` for
-`minio`, `postgres` or `authentik`, the prune is a no-op and the mirror keeps
-every archived day. Each leg is `|| true`, so the run still reports success — read
-the log, not the status. It used to be caused by the path being written without a
+The mirror has its own retention, applied at the end of `backup.sh`: whole
+`minio/<timestamp>/` archive prefixes are removed when the prefix name is older
+than the retention window, and `postgres`/`authentik` dumps are removed by file
+age. If the backup log repeats `can't limit to single files when using filters`
+for those dumps, the prune is a no-op and the mirror keeps every archived day.
+Each leg is `|| true`, so the run still reports success — read the log, not the
+status. It used to be caused by the path being written without a
 trailing `/` (a key prefix that HEAD answers `200` for looks like a file to
 rclone); see §2. Confirm the fix with a dry run before trusting it:
 
