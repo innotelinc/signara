@@ -50,11 +50,11 @@ days: `rclone` reported `connection refused` against a phone. It went unnoticed
 rather than unreported because the alerting this section depends on was only
 brought up on 2026-10-12 (§4) — the failure was 19 days old on the day the first
 alert could have fired. Nothing on the old store's disk survived, so the mirror
-was rebuilt rather than recovered: a second `onyx-objectstore` on `.60`, defined
-in `/root/signara-backup-store/docker-compose.yml` on that host, storing to
-`/srv/signara-backup-store` (a host bind mount), authenticating with the same
-credential pair the deployment already held (also written to
-`/root/signara-backup-store.{access,secret}` there). Its only copy of the missing
+was rebuilt rather than recovered: a second `onyx-objectstore` on `.60`, now
+defined in ONYX's `compose.signara-backup.yml` and started by `/opt/onyx/setup.sh`,
+storing to `/srv/signara-backup-store/data` on a dedicated LXC disk mount outside
+`/mnt/onyx`, authenticating with the same credential pair the deployment already
+held (kept in `/srv/signara-backup-store/.env`). Its only copy of the missing
 window was this host's own cache, which was seeded up into it: 44 database dumps
 (2026-09-20 → 2026-10-12) and 15 identity dumps, with the 9 empty dumps left over
 from failed runs deliberately excluded. One dump was fetched back out and compared
@@ -67,9 +67,19 @@ store on `:2090`. That one keeps its objects in the docker named volume
 `onyx-e2e-access` / `onyx-e2e-secret-not-a-real-key` pair, so a routine
 `docker compose down -v` would delete every backup and anything with the
 repository could read them — an off-host copy that dies with a dev teardown is
-worse than none, because it reports green. The backup store writes to the host
-path `/srv/signara-backup-store` (a bind mount, not a volume) with its own
-credentials, so tearing the e2e stack down does not touch it.
+worse than none, because it reports green. The backup store writes to
+`/srv/signara-backup-store/data` on the host's dedicated `signara-backup-store`
+LXC disk mount (outside the container root filesystem, the `onyx-data` volume,
+and ONYX's own Docker volumes) with its credentials in
+`/srv/signara-backup-store/.env`, so neither a Docker teardown nor an ONYX
+container rebuild removes it, and the main ONYX containers cannot read it.
+
+**The ONYX container rebuild on 2026-12-26 wiped the hand-written definition and
+state that had lived in `/root` and `/srv`.** `compose.signara-backup.yml` is now
+tracked in the ONYX repository, `setup.sh` starts it and checks that `:2091` is
+reachable, and both state and credentials live on the dedicated LXC disk mount
+at `/srv/signara-backup-store` (recorded in the saved rebuild config), so a
+rebuild keeps the mirror available.
 
 **The mirror's own retention was silently broken until 2026-09-20, and the cause
 was in the store rather than the client.** Every run since 02:15 that day logged
@@ -200,7 +210,8 @@ Two limits remain, and they are narrower than they were. The mirror is now on
 another machine, so losing this host no longer loses the data — that is the
 failure the estate actually suffered. But `192.168.1.60` is on the same LAN, so
 it does not survive the site going away, and it is a development host: the store
-is durable (a host bind mount, not a volume), but the box is not provisioned as a
+is durable (state on its dedicated host-side LXC disk mount, not the container
+root filesystem), but the box is not provisioned as a
 backup target. A mirror off-site is therefore the next durability step, not a
 restatement of this one, and until it exists the RTO of ≤ 4 h is an estimate for
 anything that takes the LAN with it.
@@ -347,12 +358,15 @@ keeps its own credentials throughout.
    on a different host, keep `BACKUP_REQUIRE_REMOTE=true` so a missing mirror
    fails the run rather than downgrading it, and recreate the backup service.
    The current target is the dedicated store on `192.168.1.60:2091` (host `onyx`);
-   its definition is `/root/signara-backup-store/docker-compose.yml` on that host —
-   a second `onyx-objectstore` writing to the host path `/srv/signara-backup-store`
-   (own that directory as uid `100:101`, the user the image runs as, or the store
-   crash-loops on `mkdir … permission denied`) — and its credentials are the literal
-   pair in `/root/signara-backup-store.{access,secret}` **on that host**, not
-   `vault://` references from an ONYX `.env`.
+   its definition is `/opt/onyx/compose.signara-backup.yml` in the ONYX checkout,
+   started by `/opt/onyx/setup.sh` when `SIGNARA_BACKUP_STORE` is `1` (or `auto`
+   with the env file present; `0` stops it) — a second `onyx-objectstore` writing
+   to `/srv/signara-backup-store/data` on the host's dedicated `signara-backup-store`
+   LXC disk mount (setup owns that directory as uid `100:101`, the user the image
+   runs as) — and its credentials are the literal pair in
+   `/srv/signara-backup-store/.env`, not `vault://` references from an ONYX `.env`.
+   The mount is recorded in the onyx container config and saved rebuild config;
+   setup exits with an error if the env file is missing when enabled.
 
 ### The mirror is not pruning (mirror grows without bound)
 

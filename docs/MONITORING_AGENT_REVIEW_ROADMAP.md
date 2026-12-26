@@ -74,7 +74,7 @@ The `AuthentikBackupMirrorIsLocalOnly` alert is tied to the **authentik mirror**
 
 - `AuthentikBackupMirrorIsLocalOnly` is active (Cerulean authentik mirror not proven off-host on 192.168.1.71) — Cerulean infra team owns it. Recommended on-prem target: the same onyx mirror, `BACKUP_S3_ENDPOINT=http://192.168.1.60:2091`, `BACKUP_S3_BUCKET=cerulean-authentik-backups`, a dedicated authentik-mirror credential, `BACKUP_LOCAL_ADDRESSES=192.168.1.71`, `BACKUP_REQUIRE_REMOTE=true`. The authentik dump runs on Cerulean (`1-primary/cerulean/scripts/authentik-db-backup.sh`).
 - The mirror is on the same LAN (192.168.1.60), so it does not survive the site going away; an off-site mirror is a later durability step, not a restatement of this one
-- The mirror's disk is a host bind mount (durable), but the box is not provisioned as a backup target; treat it as durable-but-single-site
+- The mirror's state lives on a dedicated host disk mount (`/srv/signara-backup-store/data`, outside `/mnt/onyx`), so rebuilding ONYX keeps it, but the box is not provisioned as a backup target; treat it as durable-but-single-site
 
 ## References
 

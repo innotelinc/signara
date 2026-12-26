@@ -330,9 +330,13 @@ database it protects. Whether that mirror is _somewhere else_ is what
 same host reads as a success while adding no durability. Off-host is proven rather
 than assumed: the job resolves the mirror endpoint and compares it against
 `BACKUP_LOCAL_ADDRESSES`, which has to list this host's addresses. This deployment
-mirrors to a dedicated `onyx-objectstore` on `192.168.1.60:2091` (host `onyx`), whose storage is
-a host bind mount — a target inside a docker named volume (an `e2e` store) would
-be deleted by the next `down -v` while still reporting green. Object
+mirrors to a dedicated `onyx-objectstore` on `192.168.1.60:2091` (host `onyx`), whose state lives on
+a dedicated host-side LXC disk mount at `/srv/signara-backup-store/data` — a target
+inside a docker named volume (an `e2e` store) would be deleted by the next
+`down -v` while still reporting green. ONYX tracks the definition in
+`compose.signara-backup.yml` and starts and health-checks it from `/opt/onyx/setup.sh`,
+so rebuilding the ONYX container does not remove the mirror or expose it to the
+main ONYX containers. Object
 transfers to and from the mirror use `rclone`, because ONYX refuses the streaming
 SigV4 payloads `mc` sends for every PUT. Verify durability with
 `scripts/restore-drill.sh` (Docker-only, non-destructive — it uses its own

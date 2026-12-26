@@ -398,8 +398,10 @@ so `provision.py` cannot express them; they are managed by Cerulean directly.
       near-misses here: the store is **dedicated**, not `.10`'s existing e2e
       object store (that one keeps objects in a docker named volume with the
       checked-in `onyx-e2e-access` credentials, so a `down -v` would delete the
-      backups and anyone could read them); and its storage is a **host bind mount**
-      (`/srv/signara-backup-store`), so a dev teardown cannot take it with it.
+      backups and anyone could read them); and its storage is a **dedicated host
+      disk mount** (`/srv/signara-backup-store/data`, outside `/mnt/onyx`), started
+      from `compose.signara-backup.yml` by `/opt/onyx/setup.sh`, so neither a dev
+      teardown nor an ONYX rebuild can take it with it.
       What remains is _off-site_, not off-host — a LAN peer is not a copy that
       survives the site — and `.10` is a development box rather than a provisioned
       backup target. **There is no off-site target to point at yet (2026-09-21)**:
