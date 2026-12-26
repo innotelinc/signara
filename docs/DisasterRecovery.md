@@ -79,7 +79,10 @@ state that had lived in `/root` and `/srv`.** `compose.signara-backup.yml` is no
 tracked in the ONYX repository, `setup.sh` starts it and checks that `:2091` is
 reachable, and both state and credentials live on the dedicated LXC disk mount
 at `/srv/signara-backup-store` (recorded in the saved rebuild config), so a
-rebuild keeps the mirror available.
+rebuild keeps the mirror available. ONYX's `scripts/onyx-rebuild-state.sh`
+saves and restores `/opt/onyx/.env`, `/opt/onyx/data` and Docker named volumes
+around a rebuild, so the live `signara-documents` bucket and platform state
+survive too.
 
 **The mirror's own retention was silently broken until 2026-09-20, and the cause
 was in the store rather than the client.** Every run since 02:15 that day logged
@@ -359,14 +362,16 @@ keeps its own credentials throughout.
    fails the run rather than downgrading it, and recreate the backup service.
    The current target is the dedicated store on `192.168.1.60:2091` (host `onyx`);
    its definition is `/opt/onyx/compose.signara-backup.yml` in the ONYX checkout,
-   started by `/opt/onyx/setup.sh` when `SIGNARA_BACKUP_STORE` is `1` (or `auto`
-   with the env file present; `0` stops it) — a second `onyx-objectstore` writing
+   started by `/opt/onyx/setup.sh` when `SIGNARA_BACKUP_STORE` is `1` or `auto`
+   (`auto` fails if the env file is missing; `0` stops it) — a second
+   `onyx-objectstore` writing
    to `/srv/signara-backup-store/data` on the host's dedicated `signara-backup-store`
    LXC disk mount (setup owns that directory as uid `100:101`, the user the image
    runs as) — and its credentials are the literal pair in
    `/srv/signara-backup-store/.env`, not `vault://` references from an ONYX `.env`.
    The mount is recorded in the onyx container config and saved rebuild config;
-   setup exits with an error if the env file is missing when enabled.
+   setup exits with an error if the env file is missing when enabled or when
+   `SIGNARA_BACKUP_STORE=auto`.
 
 ### The mirror is not pruning (mirror grows without bound)
 
